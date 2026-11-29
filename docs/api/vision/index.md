@@ -121,6 +121,8 @@ YOLO split 支持图片目录或 UTF-8 图片列表；最后一个 `images` 路�
 
 `optimizer.name = "musgd"` 保留原 FP32 Newton-Schulz 运算；显式选择 `"musgd_bf16"` 使用融合 BF16 批处理正交化，可用 `muon_weight`、`sgd_weight` 设置两部分权重，默认均为 0.5。相同列数和缩放的矩阵分组计算，形状跨度过大时拆组，并在修改参数前检查批量 Gram 矩阵预算。`"musgd_bf16_separate"` 则使用 lerp 动量、逐矩阵 BF16 正交化，并保留各乘法、矩阵乘积、加法及最终缩放的独立舍入，适合对照采用该运算顺序的较早官方配方。其检查点数学身份为 `musgd/bf16-separate-ns/v1`；三种配置不能精确互相恢复，切换时须通过权重初始化开始新训练。三种配置均跳过缺失梯度，后端内核仍可能产生数值差异；配置名称本身不代表完整模型训练与官方实现等价或具有性能优势。
 
+MuSGD 检查点 schema 2 单独保存未加权的组学习率，并核对其与内部 SGD 状态一致后原样恢复。schema 1 只保存加权值，无法保证反推后的原始浮点位完全一致，因此不能精确恢复；已有模型权重仍可用于初始化新训练。此状态格式版本与上述优化器数学身份独立。
+
 支持梯度累积、裁剪、成功更新驱动的预热/余弦调度、显式 nominal/effective batch 的 decay 缩放、EMA、best/last/周期保存和早停。固定 `class_weights` 仅用于训练，验证损失清除类权重；数据统计只应来自训练集。调度器和 EMA 不随 AMP 跳步推进。
 
 可选 `accumulation` 对象指定 `reduction`（`mean` 或 `sum`）及 `tail`（`flush`、`drop` 或 `carry`）；默认平均 loss 并在轮末校正更新尾窗。`sum` 直接累加任务 loss，`carry` 保留梯度到下一轮并在运行完成时丢弃剩余尾窗。自定义策略进入恢复身份；跨轮保存只在空梯度窗口完成，详见 [Trainer](../training.md#trainer-与-fitrequest)。这两项设置不启用动态累积或按批预热。

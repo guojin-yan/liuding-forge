@@ -28,7 +28,8 @@ struct MuSgdOptions {
  * bf16_batched retains fused batched arithmetic; bf16_separate uses per-matrix
  * BF16 products, sums and scaling with separate rounding. Missing gradients
  * are skipped in every profile. Their checkpoint recipes cannot be
- * interchanged.
+ * interchanged. Checkpoint schema 2 stores unscaled group learning rates
+ * exactly; schema 1 omitted them and cannot provide exact continuation.
  */
 class MuSgdOptimizer final : public optim::OptimizerAdapter,
                              public CheckpointParticipant {

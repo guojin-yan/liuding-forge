@@ -397,7 +397,10 @@ std::string MuSgdOptimizer::participant_id() const { return impl_->id; }
 StateManifest MuSgdOptimizer::describe_state() const {
   const auto& s = *impl_;
   StateManifest m{.participant_id = s.id,
-                  .fields = {{"recipe", "application/json", 65536}}};
+                  .schema_version = 2,
+                  .fields = {{"recipe", "application/json", 65536},
+                             {"learning_rates", "application/octet-stream",
+                              8 + 8 * s.rates.size()}}};
   for (auto [participant, prefix] :
        std::vector<std::pair<const CheckpointParticipant*, std::string>>{
            {s.sgd_checkpoint.get(), "sgd_"},
@@ -411,6 +414,11 @@ StateManifest MuSgdOptimizer::describe_state() const {
 void MuSgdOptimizer::save_state(StateWriter& writer) const {
   auto& s = *impl_;
   writer.write_blob("recipe", std::as_bytes(std::span(s.recipe)));
+  std::vector<std::byte> rates;
+  state::Append(rates, s.rates.size());
+  for (const auto rate : s.rates)
+    state::Append(rates, std::bit_cast<std::uint64_t>(rate));
+  writer.write_blob("learning_rates", rates);
   PrefixWriter a(writer, "sgd_"), b(writer, "muon_");
   s.sgd_checkpoint->save_state(a);
   s.momentum_checkpoint->save_state(b);
@@ -420,6 +428,21 @@ void MuSgdOptimizer::load_state(const StateReader& reader,
   auto& s = *impl_;
   state::VerifyManifest(reader.manifest(), describe_state(), policy);
   state::VerifyText(reader, "recipe", s.recipe, 65536);
+  const auto encoded_rates =
+      reader.read_blob("learning_rates", 8 + 8 * s.rates.size());
+  std::size_t offset = 0;
+  if (state::Read(encoded_rates, offset) != s.rates.size())
+    throw CompatibilityError("MuSGD learning-rate group count differs");
+  std::vector<double> rates;
+  rates.reserve(s.rates.size());
+  for (std::size_t i = 0; i < s.rates.size(); ++i) {
+    const auto rate = std::bit_cast<double>(state::Read(encoded_rates, offset));
+    if (!std::isfinite(rate) || rate < 0)
+      throw SerializationError("Invalid MuSGD checkpoint learning rate");
+    rates.push_back(rate);
+  }
+  if (offset != encoded_rates.size())
+    throw SerializationError("Trailing MuSGD checkpoint learning-rate bytes");
   Snapshot old_sgd(s.sgd_checkpoint->describe_state()),
       old_momentum(s.momentum_checkpoint->describe_state());
   s.sgd_checkpoint->save_state(old_sgd);
@@ -429,15 +452,23 @@ void MuSgdOptimizer::load_state(const StateReader& reader,
   try {
     s.sgd_checkpoint->load_state(a, policy);
     s.momentum_checkpoint->load_state(b, policy);
+    const auto delegated_rates = s.sgd->learning_rates();
+    for (std::size_t i = 0; i < rates.size(); ++i) {
+      const auto expected = s.groups[i].group_id.ends_with(".muon")
+                                ? rates[i] * s.options.sgd
+                                : rates[i];
+      if (std::bit_cast<std::uint64_t>(expected) !=
+          std::bit_cast<std::uint64_t>(delegated_rates[i]))
+        throw CompatibilityError(
+            "MuSGD learning rates disagree with delegated SGD state");
+    }
   } catch (...) {
     s.sgd_checkpoint->load_state(old_sgd, RestorePolicy::exact_only);
     s.momentum_checkpoint->load_state(old_momentum, RestorePolicy::exact_only);
     throw;
   }
-  auto rates = s.sgd->learning_rates();
   const auto momentums = s.sgd->momentums();
   for (std::size_t i = 0; i < rates.size(); ++i) {
-    if (s.groups[i].group_id.ends_with(".muon")) rates[i] /= s.options.sgd;
     s.groups[i].options.momentum = momentums[i];
   }
   s.rates = std::move(rates);

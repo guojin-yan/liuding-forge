@@ -12,7 +12,9 @@
 
 #include <torch/torch.h>
 
+#include <bit>
 #include <gtest/gtest.h>
+#include <limits>
 #include <map>
 #include <nlohmann/json.hpp>
 
@@ -256,6 +258,113 @@ TEST(MuSgdBf16, RejectsBatchedWorkspaceBeforeChangingMomentumOrParameters) {
   EXPECT_TRUE(torch::equal(a, torch::ones_like(a)));
   EXPECT_TRUE(torch::equal(b, torch::ones_like(b)));
   EXPECT_EQ(optimizer.completed_steps(), 0);
+}
+
+void CheckExactGroupRateRestore(const Device& device) {
+  const auto rows =
+      J::parse(musgd_separate_reference)["variants"]["contiguous"];
+  for (const auto math : {t::MuSgdMath::fp32_native, t::MuSgdMath::bf16_batched,
+                          t::MuSgdMath::bf16_separate}) {
+    MuSgdDomain original(false, math, musgd_separate_reference, device);
+    original.step(rows[0]);
+    original.optimizer->set_learning_rates({.006, .012});
+    original.optimizer->set_momentums({.71, .83});
+    const MuSgdState saved(*original.optimizer);
+    ASSERT_EQ(saved.manifest().schema_version, 2);
+    MuSgdDomain restored(false, math, musgd_separate_reference, device);
+    {
+      torch::NoGradGuard guard;
+      for (std::size_t i = 0; i < original.parameters.size(); ++i)
+        restored.parameters[i].copy_(original.parameters[i]);
+    }
+    restored.optimizer->load_state(saved, RestorePolicy::exact_only);
+    EXPECT_EQ(original.optimizer->learning_rates(),
+              restored.optimizer->learning_rates());
+    EXPECT_EQ(MuSgdState(*original.optimizer).blobs,
+              MuSgdState(*restored.optimizer).blobs);
+    // Continue without resetting rates, so restoration must retain the raw
+    // Muon rate as well as the already weighted delegated SGD rate.
+    for (std::size_t step = 1; step < rows.size(); ++step) {
+      for (auto* domain : {&original, &restored}) {
+        for (std::size_t i = 0; i < domain->parameters.size(); ++i) {
+          const auto& values = rows[step]["gradients"][i];
+          domain->parameters[i].mutable_grad() =
+              values.is_null() ? Tensor{}
+                               : torch::tensor(values.get<std::vector<float>>())
+                                     .reshape(domain->parameters[i].sizes())
+                                     .to(device);
+        }
+        domain->optimizer->step();
+      }
+      for (std::size_t i = 0; i < original.parameters.size(); ++i)
+        EXPECT_TRUE(
+            torch::equal(original.parameters[i], restored.parameters[i]));
+      EXPECT_EQ(MuSgdState(*original.optimizer).blobs,
+                MuSgdState(*restored.optimizer).blobs);
+    }
+    original.optimizer->set_learning_rates({-0., 0.});
+    restored.optimizer->load_state(MuSgdState(*original.optimizer),
+                                   RestorePolicy::exact_only);
+    const auto rates = restored.optimizer->learning_rates();
+    EXPECT_EQ(std::bit_cast<std::uint64_t>(rates[0]),
+              std::bit_cast<std::uint64_t>(-0.));
+    EXPECT_EQ(std::bit_cast<std::uint64_t>(rates[1]), 0U);
+  }
+}
+
+TEST(MuSgdBf16, ExactGroupRatesAndContinuationCpu) {
+  torch::set_num_threads(1);
+  CheckExactGroupRateRestore(Device(torch::kCPU));
+}
+
+TEST(MuSgdBf16, ExactGroupRatesAndContinuationCuda) {
+  if (!torch::cuda::is_available()) GTEST_SKIP() << "CUDA backend unavailable";
+  CheckExactGroupRateRestore(Device(torch::kCUDA, 0));
+}
+
+TEST(MuSgdBf16, RejectsInvalidRateStateAndLegacyWithoutMutation) {
+  const auto rows =
+      J::parse(musgd_separate_reference)["variants"]["contiguous"];
+  MuSgdDomain source(false, t::MuSgdMath::bf16_separate,
+                     musgd_separate_reference);
+  source.step(rows[0]);
+  source.optimizer->set_learning_rates({.006, .012});
+  const MuSgdState saved(*source.optimizer);
+  MuSgdDomain target(false, t::MuSgdMath::bf16_separate,
+                     musgd_separate_reference);
+  target.step(rows[1]);
+  const MuSgdState before(*target.optimizer);
+  const auto before_rates = target.optimizer->learning_rates();
+  const auto reject = [&](const MuSgdState& bad) {
+    EXPECT_THROW(target.optimizer->load_state(bad, RestorePolicy::exact_only),
+                 Error);
+    EXPECT_EQ(MuSgdState(*target.optimizer).blobs, before.blobs);
+    EXPECT_EQ(target.optimizer->learning_rates(), before_rates);
+  };
+  for (double value : {-.01, std::numeric_limits<double>::infinity(),
+                       std::numeric_limits<double>::quiet_NaN(), .013}) {
+    auto bad = saved;
+    const auto bits = std::bit_cast<std::uint64_t>(value);
+    for (unsigned i = 0; i < 8; ++i)
+      bad.blobs["learning_rates"][8 + i] =
+          static_cast<std::byte>((bits >> (8 * i)) & 255U);
+    reject(bad);
+  }
+  for (int kind = 0; kind < 3; ++kind) {
+    auto bad = saved;
+    auto& bytes = bad.blobs["learning_rates"];
+    if (kind == 0) bytes.pop_back();
+    if (kind == 1) bytes.push_back(std::byte{});
+    if (kind == 2) bytes[0] = std::byte{1};
+    reject(bad);
+  }
+  auto legacy = saved;
+  legacy.descriptor.schema_version = 1;
+  std::erase_if(legacy.descriptor.fields, [](const auto& field) {
+    return field.name == "learning_rates";
+  });
+  legacy.blobs.erase("learning_rates");
+  reject(legacy);
 }
 
 TEST(MuSgdBf16, RecipeRoundTripAndDefaultIdentityBoundary) {

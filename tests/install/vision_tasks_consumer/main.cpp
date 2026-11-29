@@ -39,6 +39,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <map>
 #include <stdexcept>
 #include <utility>
 #ifdef VISION_CONSUMER_NATIVE_GPU
@@ -46,6 +47,36 @@
 #include <jyppx/liuding/vision/ops/deformable.hpp>
 #include <jyppx/liuding/vision/ops/roi.hpp>
 #endif
+namespace {
+class MuSgdMemoryState final : public jyppx::liuding::StateReader,
+                               public jyppx::liuding::StateWriter {
+ public:
+  explicit MuSgdMemoryState(
+      const jyppx::liuding::vision::tasks::MuSgdOptimizer& optimizer)
+      : descriptor(optimizer.describe_state()) {
+    optimizer.save_state(*this);
+  }
+  const jyppx::liuding::StateManifest& manifest() const noexcept override {
+    return descriptor;
+  }
+  bool contains(std::string_view name) const override {
+    return blobs.contains(std::string(name));
+  }
+  std::span<const std::byte> read_blob(std::string_view name,
+                                       std::uint64_t maximum) const override {
+    const auto& value = blobs.at(std::string(name));
+    if (value.size() > maximum) throw std::runtime_error("state read bound");
+    return value;
+  }
+  void write_blob(std::string_view name,
+                  std::span<const std::byte> value) override {
+    blobs.emplace(std::string(name),
+                  std::vector<std::byte>(value.begin(), value.end()));
+  }
+  jyppx::liuding::StateManifest descriptor;
+  std::map<std::string, std::vector<std::byte>> blobs;
+};
+}  // namespace
 int main() try {
   namespace tasks = jyppx::liuding::vision::tasks;
   jyppx::liuding::initialize_runtime();
@@ -260,21 +291,50 @@ int main() try {
         throw std::runtime_error("disabled original YOLO silently fell back");
     }
   }
-  for (const auto math :
-       {tasks::MuSgdMath::bf16_batched, tasks::MuSgdMath::bf16_separate}) {
-    auto parameter = torch::ones({2, 2}, torch::requires_grad());
+  const auto check_musgd = [](const torch::Device& device,
+                              tasks::MuSgdMath math) {
+    auto parameter = torch::ones(
+        {2, 2}, torch::TensorOptions().device(device).requires_grad(true));
     parameter.mutable_grad() = torch::ones_like(parameter);
     tasks::MuSgdOptimizer optimizer(
         "installed.musgd",
         {{.group_id = "matrix",
           .parameters = {{"weight", parameter}},
           .options = {.learning_rate = .01, .momentum = .9}}},
-        {.math = math});
+        {.sgd = .674, .math = math});
     optimizer.step();
     if (optimizer.completed_steps() != 1 ||
         torch::equal(parameter, torch::ones_like(parameter)) ||
         !torch::isfinite(parameter).all().item<bool>())
       throw std::runtime_error("installed BF16 MuSGD update failed");
+    optimizer.set_learning_rates({.006});
+    const MuSgdMemoryState saved(optimizer);
+    auto restored_parameter = parameter.detach().clone().requires_grad_(true);
+    tasks::MuSgdOptimizer restored(
+        "installed.musgd",
+        {{.group_id = "matrix",
+          .parameters = {{"weight", restored_parameter}},
+          .options = {.learning_rate = .01, .momentum = .9}}},
+        {.sgd = .674, .math = math});
+    restored.load_state(saved, jyppx::liuding::RestorePolicy::exact_only);
+    if (saved.manifest().schema_version != 2 ||
+        restored.learning_rates() != optimizer.learning_rates())
+      throw std::runtime_error("installed MuSGD learning-rate restore failed");
+    parameter.mutable_grad() = torch::full_like(parameter, .2);
+    restored_parameter.mutable_grad() = torch::full_like(parameter, .2);
+    optimizer.step();
+    restored.step();
+    if (!torch::equal(parameter, restored_parameter) ||
+        MuSgdMemoryState(optimizer).blobs != MuSgdMemoryState(restored).blobs)
+      throw std::runtime_error("installed MuSGD continuation differs");
+  };
+  for (const auto math :
+       {tasks::MuSgdMath::fp32_native, tasks::MuSgdMath::bf16_batched,
+        tasks::MuSgdMath::bf16_separate}) {
+    check_musgd(torch::Device(torch::kCPU), math);
+#ifdef VISION_CONSUMER_NATIVE_GPU
+    check_musgd(torch::Device(torch::kCUDA, 0), math);
+#endif
   }
   const auto catalog = tasks::vision_catalog();
 #ifdef VISION_CONSUMER_MODELS_VISION
