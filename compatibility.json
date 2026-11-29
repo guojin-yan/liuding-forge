@@ -15,6 +15,29 @@
         {
           "architecture": "x86_64",
           "build_type": "Release",
+          "commit": "322305e1fd9b48b9a0bed2a530d89fb50737c84b",
+          "id": "windows-clang24-rocm101-gfx1100-322305e-swin-derived-reuse",
+          "distribution": "amd-rocm10.1.0",
+          "os": "windows-11",
+          "compiler": "AMD Clang 24.0.0 clang-cl",
+          "accelerator": "AMD Radeon PRO W7900 gfx1100; LibTorch2.14.0+rocm10.1.0; HIP SDK10.1.0",
+          "instrumentation": "复用已登记Release缓存、精确工具链及离线依赖，每设备单编译；仅Swin有界派生数据复用的必要合同，不扩张设备、LibTorch版本或完整发布矩阵。",
+          "tests": "新增6合同、原Swin2、CPU/GPU独立固定参考2、结构3和安装消费者1共14种分批通过、零跳过；保留初始fixture/捕获假设失败。干净提交6文件、全部25库及4个新鲜ABI实际产品程序同身份，补结构3项；非单次全绿或从零SDK重建。",
+          "quality_evidence": {
+            "native_contract": "每模块单个不可变派生张量，按尺寸/device/dtype/GPU流替换；mutex保护替换，全部Module::to重载清理。InferenceMode暖机后训练、跨流/迁移/重算和完整梯度保持原atol2e-5/rtol2e-4；不缓存权重相关偏置，不改参数/缓冲拓扑、随机DropPath或恢复身份。",
+            "fallback_contract": "追踪及图捕获保留原构造路径；本机原版与新版均拒绝图捕获中的未锁页CPU索引拷贝，只授保留原限制，不授成功图执行。LibTorch早于2.14的GPU路径回退条件不授予未测版本资格。",
+            "numerical_scope": "当前ABI实际产品、无私有模型覆盖，真实PNG独立官方首步及8强/4稠密场景39文件5029张量通过原容差，2511逐值相同。强合同含冻结/features/headless、重复/retain_graph、推理暖机后重算、高阶和CPU/GPU/double迁移；稠密含FCOS/空目标/BiFPN/SimMIM数学，不授新最终任务质量。",
+            "training_scope": "真实PNG5120/B8/224FP32/SGD，旧/新/Py/Py/新/旧各288批（16预热+272热窗），原随机路径保留；FCOS-Swin完整Trainer/COCO4096/B2/256FP32/SGD/EMA/clip1各64更新ABBA（5预热+59热窗）。时间/启动/数据等待/RAM/显存/engine原值留存。",
+            "retained_limitations": "分类原/新及双方A/A、FCOS last/EMA cross及双方A/A均过原阈值。分类原/新对官方Py随机末态cross失败保留：uniform-floor与Bernoulli DropPath差异未改变；只关DropPath的官方首步不授原随机轨迹等价。显存对Py仅小幅领先，未达显著显存优势；无最终分类准确率/FCOS AP/完整官方配方或整体多算法达标资格。",
+            "clean_receipt_sha256": "27e380cd8b9877135720a2fd3d6bee933c50de08a29cc2be67e9958acdb5eb56",
+            "numeric_sha256": "9adb4ffc3ad21dca49e0dd12ab3f3fed3f64a01759c651b87760c262ad606056",
+            "training_sha256": "0e4cd35002b847bc51bfd7e7281db0a6fffd4f52718f93eea19c523521febe5f",
+            "dense_training_sha256": "d801ab9ff2b4c19291b2f0488e31155ca48c025fddcde7c33bb211db7f11166e"
+          }
+        },
+        {
+          "architecture": "x86_64",
+          "build_type": "Release",
           "commit": "382285858f7d26f323fba6512beddf52076f2d38",
           "id": "windows-clang24-rocm101-gfx1100-3822858-efficientnet-recomputation",
           "distribution": "amd-rocm10.1.0",
@@ -4836,6 +4859,38 @@
       "distribution": "bundled-cuda",
       "status": "development-baseline",
       "verified_lanes": [
+        {
+          "architecture": "x86_64",
+          "build_type": "Release",
+          "commit": "322305e1fd9b48b9a0bed2a530d89fb50737c84b",
+          "id": "ubuntu22045-gcc114-cu126-sm75-322305e-swin-derived-reuse",
+          "distribution": "bundled-cuda",
+          "os": "ubuntu-22.04.5",
+          "compiler": "GCC 11.4.0; NVCC 12.6.3",
+          "accelerator": "NVIDIA RTX2060 sm75; LibTorch2.14.1+cu126; CUDA Toolkit12.6.3; driver580.178.04",
+          "instrumentation": "复用已登记Release缓存、精确工具链及离线依赖，每设备单编译；仅Swin有界派生数据复用的必要合同，不扩张设备、LibTorch版本或完整发布矩阵。",
+          "tests": "干净提交新增6合同、原Swin2与结构3，共11项定向通过、零跳过；无重复历史训练或无关矩阵。",
+          "quality_evidence": {
+            "scope": "CPU/CUDA推理预热、尺寸和dtype/设备迁移后实际反向及SGD完整状态、CPU追踪、GPU跨流与私有设备张量释放保持原容差；图捕获用例可确认保留原未锁页索引上传限制，不等于成功图执行。不授远端速度/显存/安装/新官方参考或最终任务质量。",
+            "receipt_sha256": "90f4399ba97bc72ef6f8d928a435b89378ccde4471b9be90b8ea7296ea4fc15b"
+          }
+        },
+        {
+          "architecture": "x86_64",
+          "build_type": "Release",
+          "commit": "322305e1fd9b48b9a0bed2a530d89fb50737c84b",
+          "id": "windows-msvc1944-cu126-sm86-322305e-swin-derived-reuse",
+          "distribution": "bundled-cuda",
+          "os": "windows-11",
+          "compiler": "MSVC 19.44; NVCC 12.9",
+          "accelerator": "NVIDIA RTX3060 Laptop sm86; LibTorch2.14.1+cu126; CUDA Toolkit12.9; driver576.02",
+          "instrumentation": "复用已登记Release缓存、精确工具链及离线依赖，每设备单编译；仅Swin有界派生数据复用的必要合同，不扩张设备、LibTorch版本或完整发布矩阵。",
+          "tests": "干净提交新增6合同、原Swin2与结构3，共11项定向通过、零跳过；无重复历史训练或无关矩阵。",
+          "quality_evidence": {
+            "scope": "CPU/CUDA推理预热、尺寸和dtype/设备迁移后实际反向及SGD完整状态、CPU追踪、GPU跨流与私有设备张量释放保持原容差；图捕获用例可确认保留原未锁页索引上传限制，不等于成功图执行。不授远端速度/显存/安装/新官方参考或最终任务质量。",
+            "receipt_sha256": "e40f231b897c61add6596464a440616ae3206718479e61771e9b4c3bd548af68"
+          }
+        },
         {
           "architecture": "x86_64",
           "build_type": "Release",
