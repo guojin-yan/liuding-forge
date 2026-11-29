@@ -4,17 +4,22 @@
 // Licensed under the Apache License, Version 2.0.
 
 #include "detail.hpp"
-#include <jyppx/liuding/nn/recompute.hpp>
 
 #include <jyppx/liuding/models/swin.hpp>
+#include <jyppx/liuding/nn/recompute.hpp>
 
+#include <torch/csrc/jit/frontend/tracer.h>
 #include <torch/nn/init.h>
 #include <torch/torch.h>
+#include <torch/version.h>
 
 #include <array>
+#include <c10/core/InferenceMode.h>
+#include <c10/core/impl/DeviceGuardImplInterface.h>
 #include <cmath>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <vector>
 
@@ -30,6 +35,75 @@ void ValidateOptions(const SwinOptions& options) {
     detail::Invalid("swin.options",
                     "nonnegative classes and input channels in 1..1024");
 }
+
+// Fixed structural tensors stay out of persistent model state. Each module
+// owns one entry; replacement never mutates tensors retained by autograd.
+class SwinDerivedModule : public torch::nn::Module {
+ public:
+  void to(torch::Device device, torch::Dtype dtype,
+          bool non_blocking = false) override {
+    ClearDerived();
+    torch::nn::Module::to(device, dtype, non_blocking);
+  }
+  void to(torch::Dtype dtype, bool non_blocking = false) override {
+    ClearDerived();
+    torch::nn::Module::to(dtype, non_blocking);
+  }
+  void to(torch::Device device, bool non_blocking = false) override {
+    ClearDerived();
+    torch::nn::Module::to(device, non_blocking);
+  }
+
+ protected:
+  template <class Factory>
+  Tensor Derived(const Tensor& reference, std::int64_t height,
+                 std::int64_t width, Factory&& factory) {
+    if (torch::jit::tracer::isTracing()) return factory();
+    std::optional<c10::Stream> stream;
+    if (reference.is_cuda()) {
+#if TORCH_VERSION_MAJOR > 2 || \
+    (TORCH_VERSION_MAJOR == 2 && TORCH_VERSION_MINOR >= 14)
+      const auto* implementation =
+          c10::impl::getDeviceGuardImpl(reference.device().type());
+      stream = implementation->getStream(reference.device());
+      // Graph-private allocations retain the original creation/lifetime path.
+      if (implementation->isStreamCapturing(*stream)) return factory();
+#else
+      // Older declared LibTorch profiles retain their original GPU path.
+      return factory();
+#endif
+    }
+    std::lock_guard lock(derived_mutex_);
+    if (!derived_.defined() || derived_device_ != reference.device() ||
+        derived_dtype_ != reference.scalar_type() ||
+        derived_height_ != height || derived_width_ != width ||
+        derived_stream_ != stream) {
+      c10::InferenceMode ordinary(false);
+      torch::NoGradGuard no_grad;
+      auto replacement = factory();
+      derived_ = std::move(replacement);
+      derived_device_ = reference.device();
+      derived_dtype_ = reference.scalar_type();
+      derived_height_ = height;
+      derived_width_ = width;
+      derived_stream_ = stream;
+    }
+    return derived_;
+  }
+
+ private:
+  void ClearDerived() {
+    std::lock_guard lock(derived_mutex_);
+    derived_ = Tensor{};
+    derived_stream_.reset();
+  }
+  std::mutex derived_mutex_;
+  Tensor derived_;
+  torch::Device derived_device_{torch::kCPU};
+  torch::Dtype derived_dtype_ = torch::kFloat32;
+  std::int64_t derived_height_ = 0, derived_width_ = 0;
+  std::optional<c10::Stream> derived_stream_;
+};
 
 Tensor DropPath(const Tensor& input, double rate, bool training) {
   if (!training || rate == 0.0) return input;
@@ -73,15 +147,16 @@ Tensor ShiftMask(std::int64_t height, std::int64_t width,
   auto column_labels =
       (columns >= width - kWindow).to(reference.scalar_type()) +
       (columns >= width - 3).to(reference.scalar_type());
-  auto regions = (row_labels.view({height, 1}) * 3 +
-                  column_labels.view({1, width})).view({1, height, width, 1});
+  auto regions =
+      (row_labels.view({height, 1}) * 3 + column_labels.view({1, width}))
+          .view({1, height, width, 1});
   auto labels = PartitionWindows(regions).squeeze(-1);
   auto differences = labels.unsqueeze(1) - labels.unsqueeze(2);
   return differences.masked_fill(differences.ne(0), -100.0)
       .masked_fill(differences.eq(0), 0.0);
 }
 
-class WindowAttention final : public torch::nn::Module {
+class WindowAttention final : public SwinDerivedModule {
  public:
   WindowAttention(std::int64_t channels, std::int64_t heads)
       : channels_(channels), heads_(heads) {
@@ -121,7 +196,12 @@ class WindowAttention final : public torch::nn::Module {
         query * (1.0 / std::sqrt(static_cast<double>(head_width))),
         key.transpose(-2, -1));
     auto bias = relative_position_bias_table_
-                    .index_select(0, position_index_.to(input.device()))
+                    .index_select(0, Derived(input, 0, 0,
+                                             [&] {
+                                               return position_index_.to(
+                                                   input.device(),
+                                                   torch::kInt64, false, true);
+                                             }))
                     .view({kWindowArea, kWindowArea, heads_})
                     .permute({2, 0, 1})
                     .unsqueeze(0);
@@ -161,7 +241,7 @@ class SwinMlp final : public torch::nn::Module {
   torch::nn::Linear fc1_{nullptr}, fc2_{nullptr};
 };
 
-class SwinBlock final : public torch::nn::Module {
+class SwinBlock final : public SwinDerivedModule {
  public:
   SwinBlock(std::int64_t channels, std::int64_t heads, bool shifted,
             double drop_path)
@@ -186,9 +266,13 @@ class SwinBlock final : public torch::nn::Module {
     normalized = torch::constant_pad_nd(
         normalized, {0, 0, 0, padded_width - width, 0, padded_height - height});
     const auto windows_per_image = padded_height * padded_width / kWindowArea;
-    const auto mask = shifted_
-                          ? ShiftMask(padded_height, padded_width, normalized)
-                          : Tensor{};
+    const auto mask =
+        shifted_ ? Derived(normalized, padded_height, padded_width,
+                           [&] {
+                             return ShiftMask(padded_height, padded_width,
+                                              normalized);
+                           })
+                 : Tensor{};
     auto windows = attention_->forward(PartitionWindows(normalized), mask,
                                        windows_per_image);
     auto attended = ReverseWindows(windows, batch, padded_height, padded_width)
@@ -247,7 +331,9 @@ class SwinStage final : public torch::nn::Module {
  public:
   SwinStage(std::int64_t index, std::int64_t input_channels,
             std::int64_t output_channels, std::int64_t depth,
-            std::int64_t heads, std::int64_t& block_index, bool recomputation=false):recomputation_(recomputation) {
+            std::int64_t heads, std::int64_t& block_index,
+            bool recomputation = false)
+      : recomputation_(recomputation) {
     if (index > 0)
       downsample_ = register_module(
           "downsample",
@@ -264,14 +350,19 @@ class SwinStage final : public torch::nn::Module {
   Tensor forward(Tensor input) {
     if (downsample_) input = downsample_->forward(input);
     for (std::size_t index = 0; index < blocks_->size(); ++index) {
-      auto block=blocks_[index];
-      input=nn::recompute(input,block,[](torch::nn::Module& m,const Tensor& x){return dynamic_cast<SwinBlock&>(m).forward(x);},recomputation_&&is_training());
+      auto block = blocks_[index];
+      input = nn::recompute(
+          input, block,
+          [](torch::nn::Module& m, const Tensor& x) {
+            return dynamic_cast<SwinBlock&>(m).forward(x);
+          },
+          recomputation_ && is_training());
     }
     return input;
   }
 
  private:
-  bool recomputation_=false;
+  bool recomputation_ = false;
   std::shared_ptr<PatchMerging> downsample_;
   torch::nn::ModuleList blocks_{nullptr};
 };
@@ -345,7 +436,8 @@ SwinTinyImpl::SwinTinyImpl(SwinOptions options) : options_(options) {
     for (std::int64_t index = 0; index < 4; ++index)
       layers_->push_back(std::make_shared<SwinStage>(
           index, index == 0 ? channels[0] : channels[index - 1],
-          channels[index], depths[index], heads[index], block_index, options_.activation_recomputation));
+          channels[index], depths[index], heads[index], block_index,
+          options_.activation_recomputation));
     norm_ = register_module(
         "norm", torch::nn::LayerNorm(torch::nn::LayerNormOptions({768})));
     head_ = register_module("head",
@@ -354,10 +446,10 @@ SwinTinyImpl::SwinTinyImpl(SwinOptions options) : options_(options) {
 }
 
 std::vector<Tensor> SwinTinyImpl::forward_features(const Tensor& input) {
-  return forward_masked_features(input,{},{});
+  return forward_masked_features(input, {}, {});
 }
-std::vector<Tensor> SwinTinyImpl::forward_masked_features(const Tensor& input,
-    const Tensor& mask,const Tensor& mask_token) {
+std::vector<Tensor> SwinTinyImpl::forward_masked_features(
+    const Tensor& input, const Tensor& mask, const Tensor& mask_token) {
   return detail::Backend("swin.forward_features", [&] {
     detail::FloatingInput(input, patch_embed_->weight(), 4);
     if (input.size(1) != options_.input_channels ||
@@ -370,12 +462,17 @@ std::vector<Tensor> SwinTinyImpl::forward_masked_features(const Tensor& input,
                           ? "NCHW images with positive H/W divisible by 4"
                           : "NCHW images of exactly 224x224");
     auto output = patch_embed_->forward(input);
-    if(mask.defined()) {
-      if(mask.scalar_type()!=torch::kBool || mask.device()!=input.device() ||
-         mask.sizes()!=torch::IntArrayRef({input.size(0),output.size(1),output.size(2)}) ||
-         !mask_token.defined() || mask_token.sizes()!=torch::IntArrayRef({1,1,1,96}) || mask_token.device()!=input.device())
+    if (mask.defined()) {
+      if (mask.scalar_type() != torch::kBool ||
+          mask.device() != input.device() ||
+          mask.sizes() != torch::IntArrayRef({input.size(0), output.size(1),
+                                              output.size(2)}) ||
+          !mask_token.defined() ||
+          mask_token.sizes() != torch::IntArrayRef({1, 1, 1, 96}) ||
+          mask_token.device() != input.device())
         throw InvalidArgument("Invalid Swin patch mask/token");
-      output=torch::where(mask.unsqueeze(-1),mask_token.to(output.scalar_type()),output);
+      output = torch::where(mask.unsqueeze(-1),
+                            mask_token.to(output.scalar_type()), output);
     }
     std::vector<Tensor> stages;
     stages.reserve(4);
@@ -387,9 +484,13 @@ std::vector<Tensor> SwinTinyImpl::forward_masked_features(const Tensor& input,
   });
 }
 
-Tensor SwinTinyImpl::forward_masked_grid(const Tensor& input,const Tensor& mask,const Tensor& token) {
-  auto stages=forward_masked_features(input,mask,token);
-  return norm_->forward(stages.back().permute({0,2,3,1})).permute({0,3,1,2}).contiguous();
+Tensor SwinTinyImpl::forward_masked_grid(const Tensor& input,
+                                         const Tensor& mask,
+                                         const Tensor& token) {
+  auto stages = forward_masked_features(input, mask, token);
+  return norm_->forward(stages.back().permute({0, 2, 3, 1}))
+      .permute({0, 3, 1, 2})
+      .contiguous();
 }
 
 Tensor SwinTinyImpl::forward(const Tensor& input) {

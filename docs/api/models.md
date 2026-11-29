@@ -77,6 +77,8 @@ ViT/DINO 的 headless 输出为最终归一化 CLS；CNN/Swin 输出为各自定
 
 ResNet/ResNeXt 与 ConvNeXt 返回四级 NCHW stage，DenseNet 返回四级 dense/transition 特征，MobileNetV2、EfficientNet 与 EfficientNetV2 返回五级特征，MobileNetV3 返回最后卷积特征图。普通 ConvNeXt Tiny/Small 的四级步长为 4/8/16/32，默认通道为 96/192/384/768，对不能整除步长的输入逐级取整，默认分类头在全局平均池化后执行通道归一化。`tf_efficientnetv2_s` 对奇数尺寸输入使用动态 TF SAME padding，五级特征对应步长 2/4/8/16/32。`forward_features` 保留 autograd；在提取特征前应按任务选择 train/eval 模式。
 
+Swin-T 在普通执行中按模块有界复用固定位置索引与移位窗口掩码，不写入模型参数或缓冲状态；尺寸、设备、精度或调用流变化会重建，调用 `to()` 时清理。CPU 可复用；GPU 复用仅在 LibTorch 2.14 及更新 API 的已验证组合中启用，较早版本、追踪和图捕获保留原构造路径。此行为不缓存依赖权重的注意力偏置，也不改变随机深度丢弃、公开特征布局或调用方同步责任。
+
 DINOv2 要求高宽为 14 的正整数倍，`forward_features` 返回 `[N, 1 + H/14 * W/14, D]`，CLS 在第一个位置，其后为行优先 patch token。非参考网格使用 bicubic 位置编码插值。`num_classes == 0` 时 `forward` 返回 CLS embedding；设置正类别数才返回 logits。`reset_classifier()` 后应重建 adapter，使输出 schema 与新 head 一致。
 
 普通 ViT/16 默认要求 224×224 输入；设置 `ViTOptions::dynamic_image_size = true` 后可接受高宽均为 16 的正整数倍的图像，并对 14×14 参考位置编码网格作 bicubic 插值。`forward_features` 返回 `[N, 1 + H/16 * W/16, D]`，`forward_patch_grid` 返回归一化 patch token 组成的 `[N,D,H/16,W/16]`。默认分类头输出 1000 类 logits，设置 `num_classes = 0` 则返回 CLS embedding；替换分类头后须重建 adapter。使用预训练权重前分别核对架构配置、参数映射、输入配方和目标任务。

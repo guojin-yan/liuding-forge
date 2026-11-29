@@ -8,6 +8,7 @@
 
 #include <torch/optim.h>
 
+#include <c10/core/InferenceMode.h>
 #include <exception>
 #include <iostream>
 #include <string>
@@ -211,6 +212,30 @@ int main() {
                     .value.toTensor()
                     .sizes() == torch::IntArrayRef({1, 4}),
             "installed-swin-adapter");
+    {
+      c10::InferenceMode inference;
+      swin.invoke({.positional = {torch::zeros({1, 3, 56, 84})}});
+    }
+    swin.state().train();
+    torch::optim::SGD swin_optimizer(swin.state().parameters(),
+                                     torch::optim::SGDOptions(.001));
+    const auto swin_before =
+        swin.state().named_parameters()["head.fc.weight"].clone();
+    swin.invoke({.positional = {torch::ones({2, 3, 64, 96})}})
+        .value.toTensor()
+        .square()
+        .mean()
+        .backward();
+    const auto swin_gradient =
+        swin.state().named_parameters()["head.fc.weight"].grad();
+    Require(swin_gradient.defined() &&
+                torch::isfinite(swin_gradient).all().item<bool>(),
+            "installed-swin-inference-warm-training-gradient");
+    swin_optimizer.step();
+    Require(!torch::equal(swin_before,
+                          swin.state().named_parameters()["head.fc.weight"]),
+            "installed-swin-inference-warm-training-update");
+
     auto dense = jyppx::liuding::models::create_model(
         "densenet121", {.densenet = {.num_classes = 4}});
     auto efficient_b0 = jyppx::liuding::models::create_model(
