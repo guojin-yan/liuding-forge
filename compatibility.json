@@ -15,6 +15,27 @@
         {
           "architecture": "x86_64",
           "build_type": "Release",
+          "distribution": "amd-rocm10.1.0",
+          "os": "windows-11",
+          "compiler": "AMD Clang 24.0.0 clang-cl",
+          "accelerator": "AMD Radeon PRO W7900 gfx1100; LibTorch2.14.0+rocm10.1.0; HIP SDK10.1.0",
+          "id": "windows-clang24-rocm101-gfx1100-755174d-musgd-rate-state",
+          "commit": "755174d7608f348666c25bd88eb37c03955b03a8",
+          "instrumentation": "复用已登记Release缓存、精确工具链与离线依赖，每设备单编译；仅MuSGD状态格式及其受影响流程/安装消费，不授其他版本、设备或完整发布资格。私有诊断构建的跨机调度偏差不作为编译性能证据。",
+          "tests": "12个MuSGD优化器、2个训练流程、3个结构和1个安装消费者共18种必要检查分批通过、零跳过；保留原私有恢复失败及独立诊断。",
+          "quality_evidence": {
+            "state_contract": "schema2逐位保存未加权组学习率，验证长度/组数/有限非负值及其与加权内部SGD状态一致；不一致时事务回滚。schema1缺失原值，不能exact恢复；优化器数学身份与格式版本独立。",
+            "numerical_scope": "三种数学profile、CPU/GPU立即恢复及不重设LR续训，完整参数与序列化动量逐值比较；signed zero、畸形/不一致状态拒绝。原官方参考及容差不改，不授融合核或完整训练质量。",
+            "workflow_scope": "保留YOLO26预热/配方身份与SeparateMuSgd实际Trainer更新，公开安装C++消费者覆盖三profile CPU/GPU后续更新。",
+            "retained_limitations": "原融合门禁恢复LR多1ULP失败保留；本修复不改训练数学，不提供新的速度/AP/收敛、未来LibTorch版本或正式发布资格。",
+            "summary_sha256": "e85a4225cb873efd51704c5603b59edaf865a687f9be5f534537e545c8b8d20a",
+            "clean_identity_sha256": "7da1a71ec024f89640bbae7a8cc6586af1fe2c8be014bdeb5c867478bc5f4a56",
+            "clean_scope": "测试在提交前使用与干净提交逐SHA一致的4个受测源码文件及25个主库，安装消费者源码同身份；非从零SDK重建。"
+          }
+        },
+        {
+          "architecture": "x86_64",
+          "build_type": "Release",
           "commit": "9d553a87c0bd1ed2642dd73da217c1bbe1d3214f",
           "id": "windows-clang24-rocm101-gfx1100-9d553a8-rtdetr-batched-stem",
           "distribution": "amd-rocm10.1.0",
@@ -4884,6 +4905,49 @@
       "distribution": "bundled-cuda",
       "status": "development-baseline",
       "verified_lanes": [
+        {
+          "architecture": "x86_64",
+          "build_type": "Release",
+          "distribution": "bundled-cuda",
+          "os": "ubuntu-22.04.5",
+          "compiler": "GCC 11.4.0; NVCC 12.6.3",
+          "accelerator": "NVIDIA RTX2060 sm75; LibTorch2.14.1+cu126; CUDA Toolkit12.6.3; driver580.178.04",
+          "id": "ubuntu22045-gcc114-cu126-sm75-755174d-musgd-rate-state",
+          "commit": "755174d7608f348666c25bd88eb37c03955b03a8",
+          "instrumentation": "复用已登记Release缓存、精确工具链与离线依赖，每设备单编译；仅MuSGD状态格式及其受影响流程/安装消费，不授其他版本、设备或完整发布资格。私有诊断构建的跨机调度偏差不作为编译性能证据。",
+          "tests": "12个MuSGD优化器、2个训练流程、3个结构和1个安装消费者共18种必要检查分批通过、零跳过；保留原私有恢复失败及独立诊断。",
+          "quality_evidence": {
+            "state_contract": "schema2逐位保存未加权组学习率，验证长度/组数/有限非负值及其与加权内部SGD状态一致；不一致时事务回滚。schema1缺失原值，不能exact恢复；优化器数学身份与格式版本独立。",
+            "numerical_scope": "三种数学profile、CPU/GPU立即恢复及不重设LR续训，完整参数与序列化动量逐值比较；signed zero、畸形/不一致状态拒绝。原官方参考及容差不改，不授融合核或完整训练质量。",
+            "workflow_scope": "保留YOLO26预热/配方身份与SeparateMuSgd实际Trainer更新，公开安装C++消费者覆盖三profile CPU/GPU后续更新。",
+            "retained_limitations": "原融合门禁恢复LR多1ULP失败保留；本修复不改训练数学，不提供新的速度/AP/收敛、未来LibTorch版本或正式发布资格。",
+            "summary_sha256": "e85a4225cb873efd51704c5603b59edaf865a687f9be5f534537e545c8b8d20a",
+            "initial_receipt_sha256": "f7e687bcf4dee5f6dfff2da1085a8e3f9d87b0ab2e0170a7cad5dea32d438665",
+            "final_receipt_sha256": "f7e687bcf4dee5f6dfff2da1085a8e3f9d87b0ab2e0170a7cad5dea32d438665"
+          }
+        },
+        {
+          "architecture": "x86_64",
+          "build_type": "Release",
+          "distribution": "bundled-cuda",
+          "os": "windows-11",
+          "compiler": "MSVC 19.44; NVCC 12.9",
+          "accelerator": "NVIDIA RTX3060 Laptop sm86; LibTorch2.14.1+cu126; CUDA Toolkit12.9; driver576.02",
+          "id": "windows-msvc1944-cu126-sm86-755174d-musgd-rate-state",
+          "commit": "755174d7608f348666c25bd88eb37c03955b03a8",
+          "instrumentation": "复用已登记Release缓存、精确工具链与离线依赖，每设备单编译；仅MuSGD状态格式及其受影响流程/安装消费，不授其他版本、设备或完整发布资格。私有诊断构建的跨机调度偏差不作为编译性能证据。",
+          "tests": "首批17种通过、1项安装环境失败；仅缩短测试进程工具PATH后补失败的安装项通过，共18种分批通过、零跳过，不记作单次全绿。",
+          "quality_evidence": {
+            "state_contract": "schema2逐位保存未加权组学习率，验证长度/组数/有限非负值及其与加权内部SGD状态一致；不一致时事务回滚。schema1缺失原值，不能exact恢复；优化器数学身份与格式版本独立。",
+            "numerical_scope": "三种数学profile、CPU/GPU立即恢复及不重设LR续训，完整参数与序列化动量逐值比较；signed zero、畸形/不一致状态拒绝。原官方参考及容差不改，不授融合核或完整训练质量。",
+            "workflow_scope": "保留YOLO26预热/配方身份与SeparateMuSgd实际Trainer更新，公开安装C++消费者覆盖三profile CPU/GPU后续更新。",
+            "retained_limitations": "原融合门禁恢复LR多1ULP失败保留；本修复不改训练数学，不提供新的速度/AP/收敛、未来LibTorch版本或正式发布资格。",
+            "summary_sha256": "e85a4225cb873efd51704c5603b59edaf865a687f9be5f534537e545c8b8d20a",
+            "initial_receipt_sha256": "8ac5be151b41610a542f1a380af38e12f8897ad6777b1b459b2e044d23d81ef0",
+            "final_receipt_sha256": "d4db95d461bc7c30d56968a027633fadb217c8b234e6d131957c7ebc84ff730b",
+            "environment": "原继承PATH使CUDA compiler-id无法解析cl.exe，保留7305字符原始环境失败；只将该测试进程PATH缩为选定工具的408字符后完成安装，不变源码/工具链/依赖。"
+          }
+        },
         {
           "architecture": "x86_64",
           "build_type": "Release",
