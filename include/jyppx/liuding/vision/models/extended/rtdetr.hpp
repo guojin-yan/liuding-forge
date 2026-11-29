@@ -24,6 +24,13 @@ struct RtDetrOptions {
   ///< CPU/NVIDIA, autocast, evaluation, no-grad and strict determinism retain
   ///< the original full encoder graph. Parameter and buffer layouts do not
   ///< change.
+  bool batched_stem_gradient = false;
+  ///< Batch the first 3x3/stride2 stem weight gradient in ROCm FP32 training.
+  ///< Temporary columns and per-sample weight gradients are bounded to
+  ///< 512 MiB. Inapplicable devices, layouts, modes and sizes use the original
+  ///< convolution; higher derivatives retain its original backward. Backward
+  ///< autocast is rejected after an eligible forward. Persistent state is
+  ///< unchanged; floating-point trajectories need not be identical.
 };
 /** @brief Deep-stem vd backbone, C5 transformer, CSPRep FPN/PAN and
  * iterative multiscale deformable decoder. Input images [B,3,H,W], H/W

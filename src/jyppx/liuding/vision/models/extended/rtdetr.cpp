@@ -2,6 +2,7 @@
 // Product: 六丁炼算 (Liuding Forge)
 // Project alias: JYPPX Training Framework
 // Licensed under the Apache License, Version 2.0.
+#include "../../ops/batched_stem_gradient.hpp"
 #include "../../ops/target_grouping.hpp"
 
 #include <jyppx/liuding/vision/models/extended/rtdetr.hpp>
@@ -40,9 +41,10 @@ struct Conv : torch::nn::Module {
   torch::nn::BatchNorm2d bn{nullptr};
   std::shared_ptr<FrozenNorm> frozen;
   int activation;
+  bool batched_stem_gradient;
   Conv(I in, I out, I kernel = 1, I stride = 1, int act = 0,
-       bool freeze = false)
-      : activation(act) {
+       bool freeze = false, bool batch_stem = false)
+      : activation(act), batched_stem_gradient(batch_stem) {
     conv = register_module(
         "conv", torch::nn::Conv2d(torch::nn::Conv2dOptions(in, out, kernel)
                                       .stride(stride)
@@ -54,7 +56,10 @@ struct Conv : torch::nn::Module {
       bn = register_module("norm", torch::nn::BatchNorm2d(out));
   }
   Tensor forward(const Tensor& x) {
-    auto y = conv(x);
+    auto y = batched_stem_gradient && is_training() &&
+                     vision::detail::can_batch_stem_gradient(x, conv->weight)
+                 ? vision::detail::BatchedStemGradient::apply(x, conv->weight)
+                 : conv(x);
     y = frozen ? frozen->forward(y) : bn(y);
     return activation == 1   ? torch::relu(y)
            : activation == 2 ? torch::silu(y)
@@ -99,12 +104,12 @@ struct VdBlock : torch::nn::Module {
 struct VdBackbone : torch::nn::Module {
   torch::nn::Sequential stem{nullptr};
   std::array<torch::nn::Sequential, 4> stages;
-  explicit VdBackbone(bool large, bool freeze = true) {
+  explicit VdBackbone(bool large, bool freeze = true, bool batch_stem = false) {
     stem = register_module(
-        "stem",
-        torch::nn::Sequential(std::make_shared<Conv>(3, 32, 3, 2, 1, freeze),
-                              std::make_shared<Conv>(32, 32, 3, 1, 1, freeze),
-                              std::make_shared<Conv>(32, 64, 3, 1, 1, freeze)));
+        "stem", torch::nn::Sequential(
+                    std::make_shared<Conv>(3, 32, 3, 2, 1, freeze, batch_stem),
+                    std::make_shared<Conv>(32, 32, 3, 1, 1, freeze),
+                    std::make_shared<Conv>(32, 64, 3, 1, 1, freeze)));
     std::array<I, 4> counts =
         large ? std::array<I, 4>{3, 4, 6, 3} : std::array<I, 4>{2, 2, 2, 2};
     I in = 64;
@@ -416,8 +421,9 @@ struct RtDetrImpl::Impl : torch::nn::Module {
       throw InvalidArgument("RT-DETR R18 profile requires ResNet18-vd");
     if (official) o.decoder_layers = 3;
     bool large = o.backbone == RtDetrBackbone::resnet50_vd;
-    backbone = register_module("backbone",
-                               std::make_shared<VdBackbone>(large, !official));
+    backbone = register_module(
+        "backbone", std::make_shared<VdBackbone>(large, !official,
+                                                 o.batched_stem_gradient));
     hybrid =
         register_module("encoder", std::make_shared<Hybrid>(large, official));
     for (I i = 0; i < 3; ++i)

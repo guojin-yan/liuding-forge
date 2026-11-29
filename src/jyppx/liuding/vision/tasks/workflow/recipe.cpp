@@ -357,6 +357,7 @@ RecipeSpec parse_recipe(std::string_view text,
              "mask_ratio",
              "triplet_margin",
              "activation_recomputation",
+             "batched_stem_gradient",
              "feature_outputs",
              "feature_projection",
              "teacher_architecture",
@@ -394,6 +395,7 @@ RecipeSpec parse_recipe(std::string_view text,
     x.tokenizer_sha256 = e.value("tokenizer_sha256", std::string{});
     x.text_encoder_sha256 = e.value("text_encoder_sha256", std::string{});
     x.activation_recomputation = e.value("activation_recomputation", false);
+    x.batched_stem_gradient = e.value("batched_stem_gradient", false);
     x.feature_outputs = e.value("feature_outputs", false);
     x.feature_projection = e.value("feature_projection", 0LL);
     x.teacher_architecture = e.value("teacher_architecture", std::string{});
@@ -902,10 +904,16 @@ void check_recipe(const RecipeSpec& r) {
       r.extension.activation_recomputation && r.schema_version < 2)
     throw InvalidArgument(
         "RT-DETR encoder recomputation requires recipe schema_version=2");
+  if (r.extension.batched_stem_gradient &&
+      (r.schema_version < 2 || !r.model.architecture.starts_with("rtdetr_") ||
+       r.model.task != TaskKind::detect))
+    throw InvalidArgument(
+        "Batched stem gradient requires an RT-DETR detection schema2 recipe");
   if (r.model.architecture == "tf_efficientnetv2_s" &&
       r.extension.activation_recomputation && r.schema_version < 2)
     throw InvalidArgument(
-        "EfficientNetV2 activation recomputation requires recipe schema_version=2");
+        "EfficientNetV2 activation recomputation requires recipe "
+        "schema_version=2");
   if (r.yolo26_loss) {
     const auto& loss = *r.yolo26_loss;
     if (!r.model.architecture.starts_with("yolo26") ||
@@ -1502,6 +1510,8 @@ std::string recipe_json(const RecipeSpec& r) {
     j["optimizer"]["muon_weight"] = r.musgd_muon_weight;
     j["optimizer"]["sgd_weight"] = r.musgd_sgd_weight;
   }
+  if (r.extension.batched_stem_gradient)
+    j["extension"]["batched_stem_gradient"] = true;
   return j.dump(2);
 }
 std::string recipe_identity(const RecipeSpec& r) {

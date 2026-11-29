@@ -1194,6 +1194,62 @@ TEST_F(VisionContracts, RtDetrEncoderRecomputationRoundTripAndBinding) {
   EXPECT_THROW(t::check_recipe(recipe), InvalidArgument);
 }
 
+TEST_F(VisionContracts, RtDetrBatchedStemGradientIdentityBindingAndUpdate) {
+  t::RecipeSpec recipe;
+  recipe.schema_version = 2;
+  recipe.model.architecture = "rtdetr_resnet18_vd_coco72";
+  recipe.model.num_classes = 3;
+  recipe.training.source = std::filesystem::absolute("annotations.json");
+  recipe.data.letterbox.canvas = {256, 256};
+  recipe.batch_size = 2;
+  const auto original = t::recipe_identity(recipe);
+  EXPECT_EQ(t::recipe_json(recipe).find("batched_stem_gradient"),
+            std::string::npos);
+  for (bool enabled : {false, true}) {
+    recipe.extension.batched_stem_gradient = enabled;
+    const auto restored = t::parse_recipe(t::recipe_json(recipe),
+                                          std::filesystem::current_path());
+    EXPECT_EQ(restored.extension.batched_stem_gradient, enabled);
+    EXPECT_EQ(t::recipe_identity(restored), t::recipe_identity(recipe));
+    EXPECT_EQ(t::recipe_identity(restored) == original, !enabled);
+    auto binding = t::bind_task(restored);
+    auto model = std::dynamic_pointer_cast<models::extended::RtDetrImpl>(
+        binding.model->state().shared_module());
+    ASSERT_TRUE(model);
+    EXPECT_EQ(model->options().batched_stem_gradient, enabled);
+    EXPECT_FALSE(model->options().encoder_recomputation);
+    auto images = torch::randn({2, 3, 256, 256});
+    auto target = torch::tensor({{0.f, 1.f, 5.f, 6.f, 30.f, 32.f}});
+    model->train();
+    const nn::Invocation invocation{{images, target}, {}};
+    const std::optional<c10::IValue> mapped_target = target;
+    const data::BatchEnvelope envelope;
+    const training::StepContext context;
+    const auto step = binding.step(
+        {*binding.model, envelope, invocation, mapped_target, context});
+    ASSERT_EQ(step.sample_count, 2);
+    ASSERT_TRUE(torch::isfinite(step.loss).item<bool>());
+    step.loss.backward();
+    auto weight =
+        model->named_parameters()["model.backbone.stem.0.conv.weight"];
+    ASSERT_TRUE(weight.grad().defined());
+    ASSERT_TRUE(torch::isfinite(weight.grad()).all().item<bool>());
+    auto before = weight.detach().clone();
+    torch::optim::SGD optimizer(model->parameters(),
+                                torch::optim::SGDOptions(.001));
+    optimizer.step();
+    EXPECT_FALSE(torch::equal(before, weight));
+  }
+  recipe.schema_version = 1;
+  EXPECT_THROW(t::check_recipe(recipe), InvalidArgument);
+  recipe.schema_version = 2;
+  recipe.model.architecture = "yolo26n";
+  EXPECT_THROW(t::check_recipe(recipe), InvalidArgument);
+  recipe.model.architecture = "rtdetr_resnet18_vd_coco72";
+  recipe.model.task = t::TaskKind::classify;
+  EXPECT_THROW(t::check_recipe(recipe), InvalidArgument);
+}
+
 TEST_F(VisionContracts, Yolo26OfficialWarmupRoundTripAndRecipeIdentity) {
   namespace tr = jyppx::liuding::training;
   t::RecipeSpec recipe;

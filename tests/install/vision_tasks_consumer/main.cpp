@@ -93,9 +93,12 @@ int main() try {
       options.queries = 20;
       options.denoising_queries = 0;
       options.encoder_recomputation = true;
+      options.batched_stem_gradient = true;
       ex::RtDetr model(options);
       if (!model->options().encoder_recomputation)
         throw std::runtime_error("installed RT-DETR encoder option mismatch");
+      if (!model->options().batched_stem_gradient)
+        throw std::runtime_error("installed RT-DETR stem option mismatch");
       model->to(device);
       model->train();
       const auto tensor_options = torch::TensorOptions().device(device);
@@ -110,11 +113,20 @@ int main() try {
           parameter.grad().abs().sum().item<double>() == 0)
         throw std::runtime_error("installed RT-DETR encoder gradient mismatch");
       const auto before = parameter.detach().clone();
+      const auto stem =
+          model->named_parameters()["model.backbone.stem.0.conv.weight"];
+      if (!stem.grad().defined() ||
+          !torch::isfinite(stem.grad()).all().item<bool>() ||
+          stem.grad().abs().sum().item<double>() == 0)
+        throw std::runtime_error("installed RT-DETR stem gradient mismatch");
+      const auto stem_before = stem.detach().clone();
       torch::optim::SGD optimizer(model->parameters(),
                                   torch::optim::SGDOptions(.001));
       optimizer.step();
       if (torch::equal(before, parameter))
         throw std::runtime_error("installed RT-DETR encoder update missing");
+      if (torch::equal(stem_before, stem))
+        throw std::runtime_error("installed RT-DETR stem update missing");
     };
     check_encoder_recomputation(torch::Device(torch::kCPU));
 #ifdef VISION_CONSUMER_NATIVE_GPU

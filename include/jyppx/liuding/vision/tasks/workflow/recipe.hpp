@@ -57,6 +57,8 @@ struct ExtensionRecipe {
   std::vector<double> multilabel_thresholds;
   std::string threshold_validation_identity;
   bool activation_recomputation = false;
+  bool batched_stem_gradient = false;
+  ///< RT-DETR-only schema2 opt-in; false retains existing recipe identities.
   std::filesystem::path tokenizer_merges, text_encoder_weights;
   std::string tokenizer_sha256, text_encoder_sha256;
   bool feature_outputs = false;

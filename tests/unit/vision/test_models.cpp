@@ -4,6 +4,7 @@
 // Licensed under the Apache License, Version 2.0.
 
 #include "../../../src/jyppx/liuding/vision/models/yolo/blocks.hpp"
+#include "../../../src/jyppx/liuding/vision/ops/batched_stem_gradient.hpp"
 #include "yolo_attention_cuda_sm75_reference.hpp"
 #include "yolo_attention_cuda_sm86_reference.hpp"
 #include "yolo_attention_reference.hpp"
@@ -21,6 +22,13 @@
 
 #if defined(JYPPX_TEST_VISION_CUDA_DEVICE)
 #include <ATen/cuda/CUDAContextLight.h>
+#if defined(USE_ROCM)
+#include <ATen/hip/HIPGraph.h>
+#include <c10/hip/HIPGuard.h>
+#else
+#include <ATen/cuda/CUDAGraph.h>
+#include <c10/cuda/CUDAGuard.h>
+#endif
 #endif
 
 #include <algorithm>
@@ -28,6 +36,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <gtest/gtest.h>
+#include <limits>
 #include <map>
 #include <memory>
 #include <optional>
@@ -522,7 +531,8 @@ TEST(VisionRtDetrProfile, ExplicitEncoderBudgetControlsActualForward) {
 using RtRecomputationSnapshot = std::map<std::string, Tensor>;
 RtRecomputationSnapshot rt_recomputation_snapshot(const Device& device,
                                                   bool enabled, int profile,
-                                                  int mode = 0) {
+                                                  int mode = 0,
+                                                  bool batched_stem = false) {
   namespace ex = models::extended;
   torch::manual_seed(20261127);
   ex::RtDetrOptions options;
@@ -535,8 +545,10 @@ RtRecomputationSnapshot rt_recomputation_snapshot(const Device& device,
   options.decoder_layers = 2;
   options.denoising_queries = 8;
   options.encoder_recomputation = enabled;
+  options.batched_stem_gradient = batched_stem;
   ex::RtDetr model(options);
   EXPECT_EQ(model->options().encoder_recomputation, enabled);
+  EXPECT_EQ(model->options().batched_stem_gradient, batched_stem);
   model->to(device);
   model->train(mode != 3);
   {
@@ -614,7 +626,8 @@ RtRecomputationSnapshot rt_recomputation_snapshot(const Device& device,
          torch::rand({64}, torch::TensorOptions().device(device)));
   return result;
 }
-void check_rt_recomputation(const Device& device, int profile, int mode = 0) {
+void check_rt_recomputation(const Device& device, int profile, int mode = 0,
+                            bool stem = false) {
   // Compare graph choices under a fixed numerical backend policy. The original
   // NVIDIA path can exceed these tolerances on unchanged default OFF/OFF runs.
   struct MathPolicy {
@@ -638,8 +651,9 @@ void check_rt_recomputation(const Device& device, int profile, int mode = 0) {
       at::globalContext().setAllowTF32CuBLAS(blas_tf32);
     }
   } policy(device.is_cuda());
-  const auto expected = rt_recomputation_snapshot(device, false, profile, mode);
-  const auto actual = rt_recomputation_snapshot(device, true, profile, mode);
+  const auto expected = rt_recomputation_snapshot(device, stem, profile, mode);
+  const auto actual =
+      rt_recomputation_snapshot(device, true, profile, mode, stem);
   ASSERT_EQ(actual.size(), expected.size());
   for (const auto& [name, value] : expected) {
     SCOPED_TRACE(name);
@@ -743,6 +757,173 @@ TEST(VisionRtDetrRecomputation, CudaStrictFallbackAndSavedParameterMutation) {
     }
     EXPECT_THROW(output[2].square().sum().backward(), c10::Error);
   }
+}
+
+TEST(VisionRtDetrStemGradient, CpuFallbackFullGradientsAndRng) {
+  torch::set_num_threads(1);
+  EXPECT_FALSE(models::extended::RtDetrOptions{}.batched_stem_gradient);
+  for (int profile = 0; profile < 3; ++profile)
+    ASSERT_NO_FATAL_FAILURE(
+        check_rt_recomputation(Device(torch::kCPU), profile, 0, true));
+}
+TEST(VisionRtDetrStemGradient, CudaFullGradientsFrozenAndRepeatedForwards) {
+  if (!torch::cuda::is_available()) GTEST_SKIP() << "No CUDA-compatible GPU";
+  torch::set_num_threads(1);
+  for (int profile = 0; profile < 3; ++profile)
+    ASSERT_NO_FATAL_FAILURE(
+        check_rt_recomputation(Device(torch::kCUDA, 0), profile, 0, true));
+  for (int mode : {1, 2})
+    ASSERT_NO_FATAL_FAILURE(
+        check_rt_recomputation(Device(torch::kCUDA, 0), 2, mode, true));
+}
+TEST(VisionRtDetrStemGradient, CudaEvaluationAndNoGradFallbacks) {
+  if (!torch::cuda::is_available()) GTEST_SKIP() << "No CUDA-compatible GPU";
+  torch::set_num_threads(1);
+  for (int mode : {3, 4})
+    ASSERT_NO_FATAL_FAILURE(
+        check_rt_recomputation(Device(torch::kCUDA, 0), 2, mode, true));
+}
+TEST(VisionRtDetrStemGradient, WorkspaceArithmeticIsBounded) {
+  using vision::detail::batched_stem_workspace_fits;
+  EXPECT_TRUE(batched_stem_workspace_fits(16, 800, 800, 32));
+  EXPECT_FALSE(batched_stem_workspace_fits(32, 800, 800, 32));
+  EXPECT_TRUE(batched_stem_workspace_fits(1, 17, 23, 32));
+  for (auto invalid : std::initializer_list<std::int64_t>{
+           0, -1, std::numeric_limits<std::int64_t>::max()}) {
+    EXPECT_FALSE(batched_stem_workspace_fits(invalid, 800, 800, 32));
+    EXPECT_FALSE(batched_stem_workspace_fits(16, invalid, 800, 32));
+    EXPECT_FALSE(batched_stem_workspace_fits(16, 800, invalid, 32));
+    EXPECT_FALSE(batched_stem_workspace_fits(16, 800, 800, invalid));
+  }
+}
+TEST(VisionRtDetrStemGradient, CudaEligibilityAndModeFallbacks) {
+  if (!torch::cuda::is_available()) GTEST_SKIP() << "No CUDA-compatible GPU";
+  using vision::detail::can_batch_stem_gradient;
+  auto x =
+      torch::randn({2, 3, 65, 63}, torch::TensorOptions().device(torch::kCUDA));
+  auto weight = torch::randn({32, 3, 3, 3}, x.options()).requires_grad_(true);
+#if defined(USE_ROCM) &&        \
+    (TORCH_VERSION_MAJOR > 2 || \
+     (TORCH_VERSION_MAJOR == 2 && TORCH_VERSION_MINOR >= 14))
+  EXPECT_TRUE(can_batch_stem_gradient(x, weight));
+#else
+  EXPECT_FALSE(can_batch_stem_gradient(x, weight));
+#endif
+  EXPECT_FALSE(can_batch_stem_gradient(x.cpu(), weight.cpu()));
+  EXPECT_FALSE(can_batch_stem_gradient(x.transpose(2, 3), weight));
+  EXPECT_FALSE(can_batch_stem_gradient(
+      x.contiguous(at::MemoryFormat::ChannelsLast), weight));
+  EXPECT_FALSE(can_batch_stem_gradient(x, weight.detach()));
+  for (auto dtype : {torch::kFloat16, torch::kBFloat16, torch::kFloat64})
+    EXPECT_FALSE(can_batch_stem_gradient(x.to(dtype), weight.to(dtype)));
+  {
+    torch::NoGradGuard guard;
+    EXPECT_FALSE(can_batch_stem_gradient(x, weight));
+  }
+  {
+    training::amp::AutocastGuard guard(torch::kCUDA, torch::kFloat16);
+    EXPECT_FALSE(can_batch_stem_gradient(x, weight));
+  }
+  struct Restore {
+    bool strict = at::globalContext().deterministicAlgorithms();
+    bool warn = at::globalContext().deterministicAlgorithmsWarnOnly();
+    ~Restore() { at::globalContext().setDeterministicAlgorithms(strict, warn); }
+  } restore;
+  at::globalContext().setDeterministicAlgorithms(true, false);
+  EXPECT_FALSE(can_batch_stem_gradient(x, weight));
+}
+TEST(VisionRtDetrStemGradient, CudaAdjointsHigherOrderAndSavedVersion) {
+  if (!torch::cuda::is_available()) GTEST_SKIP() << "No CUDA-compatible GPU";
+  torch::set_num_threads(1);
+  using vision::detail::BatchedStemGradient;
+  auto x =
+      torch::randn({2, 3, 31, 29}, torch::TensorOptions().device(torch::kCUDA))
+          .requires_grad_(true);
+  auto w = (torch::randn({32, 3, 3, 3}, x.options().requires_grad(false)) * .05)
+               .requires_grad_(true);
+  if (!vision::detail::can_batch_stem_gradient(x, w)) {
+    // The optimized operator is not exposed on CPU/NVIDIA/older profiles.
+    EXPECT_FALSE(vision::detail::can_batch_stem_gradient(x, w));
+    return;
+  }
+  for (bool noncontiguous : {false, true}) {
+    auto a = at::conv2d(x, w, std::nullopt, {2, 2}, {1, 1}, {1, 1}, 1);
+    auto b = BatchedStemGradient::apply(x, w);
+    auto upstream = torch::randn_like(a);
+    if (noncontiguous)
+      upstream = upstream.transpose(2, 3).contiguous().transpose(2, 3);
+    auto ga = torch::autograd::grad({a}, {x, w}, {upstream}, true, false);
+    auto gb = torch::autograd::grad({b}, {x, w}, {upstream}, true, false);
+    auto repeat = torch::autograd::grad({b}, {x, w}, {upstream}, true, false);
+    for (int i = 0; i < 2; ++i) {
+      EXPECT_TRUE(torch::allclose(gb[i], ga[i], 2e-4, 2e-5));
+      EXPECT_TRUE(torch::equal(gb[i], repeat[i]));
+    }
+  }
+  const auto derivatives = [&](bool batch) {
+    auto y = batch ? BatchedStemGradient::apply(x, w)
+                   : at::conv2d(x, w, std::nullopt, {2, 2}, {1, 1}, {1, 1}, 1);
+    auto first =
+        torch::autograd::grad({y.square().mean()}, {x, w}, {}, true, true);
+    auto second =
+        torch::autograd::grad({first[0].sum() + first[1].sum()}, {x, w});
+    first.insert(first.end(), second.begin(), second.end());
+    return first;
+  };
+  const auto original = derivatives(false), batched = derivatives(true);
+  ASSERT_EQ(original.size(), batched.size());
+  for (std::size_t i = 0; i < original.size(); ++i)
+    EXPECT_TRUE(torch::allclose(batched[i], original[i], 2e-4, 2e-5));
+  auto output = BatchedStemGradient::apply(x, w);
+  {
+    training::amp::AutocastGuard guard(torch::kCUDA, torch::kFloat16);
+    EXPECT_THROW(output.sum().backward(), c10::Error);
+  }
+  output = BatchedStemGradient::apply(x, w);
+  {
+    torch::NoGradGuard guard;
+    x.add_(.01);
+  }
+  EXPECT_THROW(output.sum().backward(), c10::Error);
+}
+TEST(VisionRtDetrStemGradient, CudaTracingAndCaptureFallbacks) {
+  if (!torch::cuda::is_available()) GTEST_SKIP() << "No CUDA-compatible GPU";
+  auto x =
+      torch::randn({2, 3, 31, 29}, torch::TensorOptions().device(torch::kCUDA));
+  auto w = torch::randn({32, 3, 3, 3}, x.options()).requires_grad_(true);
+  {
+    auto saved = torch::jit::tracer::getTracingState();
+    struct Restore {
+      std::shared_ptr<torch::jit::tracer::TracingState> state;
+      ~Restore() { torch::jit::tracer::setTracingState(state); }
+    } restore{saved};
+    torch::jit::tracer::setTracingState(
+        std::make_shared<torch::jit::tracer::TracingState>());
+    EXPECT_FALSE(vision::detail::can_batch_stem_gradient(x, w));
+  }
+#if defined(JYPPX_TEST_VISION_CUDA_DEVICE) && \
+    (TORCH_VERSION_MAJOR > 2 ||               \
+     (TORCH_VERSION_MAJOR == 2 && TORCH_VERSION_MINOR >= 14))
+  torch::cuda::synchronize();
+  const auto stream = c10::cuda::getStreamFromPool(false, 0);
+  at::cuda::CUDAGraph graph;
+  Tensor captured;
+  bool eligible = true;
+  {
+    c10::cuda::CUDAStreamGuard guard(stream);
+    captured = x.square();
+    stream.synchronize();
+    graph.capture_begin();
+    eligible = vision::detail::can_batch_stem_gradient(x, w);
+    captured = x.square();
+    graph.capture_end();
+  }
+  stream.synchronize();
+  EXPECT_FALSE(eligible);
+  graph.replay();
+  torch::cuda::synchronize();
+  EXPECT_TRUE(torch::equal(captured, x.square()));
+#endif
 }
 
 class VisionAcceleratorTraining

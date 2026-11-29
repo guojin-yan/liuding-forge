@@ -8,6 +8,8 @@ RT-DETR 可在 recipe 的 `model.rtdetr_max_encoder_elements` 显式设置编码
 
 RT-DETR 的 `RtDetrOptions::encoder_recomputation` 默认关闭；视觉训练配方通过 `schema_version: 2` 下的 `extension.activation_recomputation` 选择。开启后，ROCm FP32 训练保留原始全空间排序，仅为选中的编码器位置重新建立可微计算图，以减少中间张量及无效反向计算。CPU、NVIDIA、autocast、评估、no-grad 和严格确定性模式保留原路径。参数及缓冲区布局保持，计算形状变化可能产生浮点舍入差异；不保证逐位一致、最终任务精度或所有容量的加速。该配方字段参与训练与恢复身份，续训时应保持一致；旧配方版本拒绝开启此项。
 
+RT-DETR 的 `RtDetrOptions::batched_stem_gradient` 默认关闭，schema2 检测配方对应独立的 `extension.batched_stem_gradient`。它只将首层 3×3、stride2 卷积的权重梯度改为批量矩阵乘，保留前向、输入梯度和参数/缓冲布局。ROCm FP32 连续输入且权重可训练时适用，展开列及逐样本权重梯度的临时 FP32 存储合计至多 512 MiB；这是临时张量额度，不是总显存或后端工作区上限。超限、CPU/NVIDIA、其他精度、autocast、eval/no-grad、严格确定性、追踪和图捕获保留原路径；非连续上游梯度及高阶反向使用原卷积反向，已进入优化路径后不接受反向 autocast。该计算顺序可能改变舍入及随机训练轨迹，不保证最终 AP 或所有形状的加速。显式开启参与恢复身份，默认关闭保留已有配方身份；schema1 和其他任务拒绝开启。
+
 | 任务 | architecture 起点 | 输入与输出 |
 | --- | --- | --- |
 | 多标签分类 | 既有分类骨干，如 `resnet50` | `classify_multilabel`；独立 logits，known mask 区分未知与负类 |
