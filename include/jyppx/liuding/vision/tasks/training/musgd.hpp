@@ -19,6 +19,20 @@ struct MuSgdOptions {
   std::uint32_t newton_schulz_steps = 5;
   std::int64_t max_gram_elements = 16777216;
   MuSgdMath math = MuSgdMath::fp32_native;
+  /** @brief Reuse a direction graph for the separate BF16 profile; default off.
+   * Currently qualified on the declared ROCm 2.14 development backend. Direct
+   * callers must use a nondefault current GPU stream; the vision workflow owns
+   * this stream when its corresponding recipe option is enabled. The stream
+   * must be exclusive to this optimizer's capture lifetime. Starting an update
+   * inside another capture is rejected before state changes; destroy that
+   * outer graph before resuming. Unsupported backends, layouts and aliases use
+   * the original arithmetic.
+   * One topology is retained per optimizer, with a 512 MiB preparation estimate
+   * and retained-reservation guard; this is not a total device-memory cap.
+   * Preparation errors propagate before momentum/parameters change. Graphs and
+   * their owner stream are synchronized before replacement or destruction.
+   */
+  bool capture_directions = false;
 };
 /** @brief Explicit FP32 Newton-Schulz MuSGD profile, with exact native state.
  * Rank>=2 parameters receive orthogonalized EMA momentum followed by weighted
@@ -44,6 +58,12 @@ class MuSgdOptimizer final : public optim::OptimizerAdapter,
       const override;
   std::size_t parameter_count() const noexcept override;
   std::uint64_t completed_steps() const noexcept override;
+  /** @brief Number of direction graph launches by this instance; diagnostic.
+   * This counter is not checkpoint state and does not count delegated SGD
+   * completion. Optimizer calls and parameter/state changes require external
+   * serialization, as does destruction while a call is active.
+   */
+  std::uint64_t direction_graph_replays() const noexcept;
   const std::string& optimizer_id() const noexcept override;
   const std::vector<std::string>& parameter_group_ids() const noexcept override;
   std::vector<double> learning_rates() const override;

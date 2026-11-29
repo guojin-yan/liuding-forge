@@ -3,6 +3,7 @@
 // Project alias: JYPPX Training Framework
 // Licensed under the Apache License, Version 2.0.
 #include "checkpoint_codec.hpp"
+#include "musgd_direction_graph.hpp"
 
 #include <jyppx/liuding/nn/model_checkpoint_participant.hpp>
 #include <jyppx/liuding/vision/tasks/training/musgd.hpp>
@@ -110,6 +111,7 @@ struct MuSgdOptimizer::Impl {
   std::vector<Tensor> buffers;
   std::vector<std::string> ids;
   std::vector<double> rates;
+  detail::MuSgdDirectionGraph direction_graph;
   Impl(std::string value, std::vector<optim::SgdParameterGroup> g,
        MuSgdOptions o)
       : id(std::move(value)), options(o), groups(std::move(g)) {
@@ -118,7 +120,8 @@ struct MuSgdOptimizer::Impl {
         o.newton_schulz_steps > 16 || o.max_gram_elements < 1 ||
         (o.math != MuSgdMath::fp32_native &&
          o.math != MuSgdMath::bf16_batched &&
-         o.math != MuSgdMath::bf16_separate))
+         o.math != MuSgdMath::bf16_separate) ||
+        (o.capture_directions && o.math != MuSgdMath::bf16_separate))
       throw InvalidArgument("Invalid MuSGD profile");
     // Split matrix and vector parameters so pure SGD vectors retain full LR.
     std::vector<optim::SgdParameterGroup> split;
@@ -197,6 +200,93 @@ Tensor MuSgdOptimizer::step(LossClosure closure) {
            grad.scalar_type() != p.parameter.scalar_type()))
         throw InvalidArgument("MuSGD gradient topology mismatch");
     }
+  std::vector<detail::MuSgdGraphSpec> specs;
+  if (s.options.capture_directions) {
+    const auto check_context = [&] {
+      for (const auto& group : s.groups)
+        for (const auto& binding : group.parameters)
+          if (binding.parameter.is_cuda()) {
+            s.direction_graph.require_idle_context(binding.parameter.device());
+            return;
+          }
+    };
+    check_context();
+  }
+  const auto prepare_graph = [&] {
+    std::vector<detail::MuSgdStorageRange> persistent;
+    std::optional<torch::Device> device;
+    for (const auto& group : s.groups)
+      for (const auto& binding : group.parameters) {
+        const auto& p = binding.parameter;
+        if (!detail::MuSgdGraphEligible(p) ||
+            !detail::MuSgdRecordDisjoint(p, persistent) ||
+            (device && p.device() != *device))
+          return false;
+        device = p.device();
+      }
+    for (const auto& buffer : s.buffers)
+      if (buffer.defined() && !detail::MuSgdRecordDisjoint(buffer, persistent))
+        return false;
+    std::size_t bi = 0;
+    for (const auto& group : s.groups)
+      for (const auto& binding : group.parameters) {
+        const auto grad = binding.parameter.grad();
+        const auto& buffer = s.buffers[bi++];
+        if (!grad.defined()) continue;
+        if (grad.layout() != torch::kStrided ||
+            !grad.is_non_overlapping_and_dense() || grad.is_conj() ||
+            grad.is_neg() || grad.strides() != binding.parameter.strides() ||
+            !detail::MuSgdDisjointGradient(grad, persistent))
+          return false;
+        if (!buffer.defined()) continue;
+        if (buffer.strides() != grad.strides()) return false;
+        const auto rows = grad.size(0), cols = grad.numel() / rows;
+        const auto scale = std::sqrt(
+            (std::max)(1., static_cast<double>(grad.size(-2)) / grad.size(-1)));
+        specs.push_back({rows, cols, cols, 1, scale});
+      }
+    // Allocate/warm/capture before mutating momentum, parameters or delegated
+    // SGD.
+    return device && !specs.empty() &&
+           s.direction_graph.prepare(specs, *device,
+                                     s.options.newton_schulz_steps);
+  };
+  const bool grouped = s.options.capture_directions && prepare_graph();
+  if (!grouped) s.direction_graph.try_clear();
+  if (grouped) {
+    struct Pending {
+      Tensor parameter;
+      double alpha;
+    };
+    std::vector<Pending> pending;
+    std::vector<detail::MuSgdGraphInput> inputs;
+    pending.reserve(specs.size());
+    inputs.reserve(specs.size());
+    std::size_t bi = 0;
+    for (std::size_t gi = 0; gi < s.groups.size(); ++gi)
+      for (const auto& binding : s.groups[gi].parameters) {
+        auto buffer = s.buffers[bi++];
+        const auto grad = binding.parameter.grad();
+        if (!buffer.defined() || !grad.defined()) continue;
+        const auto& options = s.groups[gi].options;
+        buffer.lerp_(grad, 1 - options.momentum);
+        auto update = options.nesterov
+                          ? torch::lerp(grad, buffer, options.momentum)
+                          : buffer;
+        auto flat = update.reshape({update.size(0), -1});
+        const auto scale = std::sqrt(
+            (std::max)(1., static_cast<double>(grad.size(-2)) / grad.size(-1)));
+        inputs.push_back({flat, scale});
+        pending.push_back({binding.parameter, -s.rates[gi] * s.options.muon});
+      }
+    const auto& directions =
+        s.direction_graph.consume(inputs, s.options.newton_schulz_steps);
+    for (std::size_t i = 0; i < directions.size(); ++i)
+      pending[i].parameter.add_(directions[i].reshape_as(pending[i].parameter),
+                                pending[i].alpha);
+    s.sgd->step();
+    return loss;
+  }
   if (s.options.math == MuSgdMath::bf16_batched) {
     CheckBatchedGramBudget(s.groups, s.options.max_gram_elements);
     using I = std::int64_t;
@@ -332,6 +422,7 @@ Tensor MuSgdOptimizer::step(LossClosure closure) {
 void MuSgdOptimizer::zero_grad(bool none) { impl_->sgd->zero_grad(none); }
 void MuSgdOptimizer::synchronize_parameter_placement() {
   auto& s = *impl_;
+  s.direction_graph.clear();
   s.sgd->synchronize_parameter_placement();
   std::size_t index = 0;
   for (const auto& g : s.groups)
@@ -363,6 +454,9 @@ std::vector<double> MuSgdOptimizer::learning_rates() const {
   return impl_->rates;
 }
 
+std::uint64_t MuSgdOptimizer::direction_graph_replays() const noexcept {
+  return impl_->direction_graph.replays();
+}
 std::vector<double> MuSgdOptimizer::momentums() const {
   std::vector<double> values;
   values.reserve(impl_->groups.size());
@@ -426,6 +520,7 @@ void MuSgdOptimizer::save_state(StateWriter& writer) const {
 void MuSgdOptimizer::load_state(const StateReader& reader,
                                 RestorePolicy policy) {
   auto& s = *impl_;
+  s.direction_graph.clear();
   state::VerifyManifest(reader.manifest(), describe_state(), policy);
   state::VerifyText(reader, "recipe", s.recipe, 65536);
   const auto encoded_rates =

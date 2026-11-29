@@ -2,6 +2,7 @@
 // Product: 六丁炼算 (Liuding Forge)
 // Project alias: JYPPX Training Framework
 // Licensed under the Apache License, Version 2.0.
+#include "../training/musgd_direction_graph.hpp"
 #include "artifact_io.hpp"
 #include "batch_transfer.hpp"
 #include "evaluation_diagnostics.hpp"
@@ -389,6 +390,8 @@ TrainResult train_vision(const TrainRequest& request) {
         "Training needs a new or empty output directory, including resume");
   if (request.stop.stop_requested())
     throw Cancelled("Vision training cancelled before initialization");
+  detail::MuSgdWorkflowStream direction_stream(r.musgd_capture_directions,
+                                               r.device);
   auto source = Read(r, request.stop, request.phase_observer);
   r.data.size_divisor =
       static_cast<std::uint32_t>(describe_binding(r.model).input_divisor);
@@ -549,7 +552,8 @@ TrainResult train_vision(const TrainRequest& request) {
                                  ? MuSgdMath::bf16_separate
                              : r.optimizer_name == "musgd_bf16"
                                  ? MuSgdMath::bf16_batched
-                                 : MuSgdMath::fp32_native});
+                                 : MuSgdMath::fp32_native,
+                     .capture_directions = r.musgd_capture_directions});
     optimizer = concrete;
     optimizer_checkpoint = concrete;
   } else

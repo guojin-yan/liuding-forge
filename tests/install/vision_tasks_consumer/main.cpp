@@ -35,6 +35,8 @@
 #include <jyppx/liuding/vision/models/extended/pyramid.hpp>
 #include <jyppx/liuding/vision/models/extended/rtdetr.hpp>
 #endif
+#include <torch/version.h>
+
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -42,6 +44,10 @@
 #include <map>
 #include <stdexcept>
 #include <utility>
+#if defined(USE_ROCM) && TORCH_VERSION_MAJOR == 2 && TORCH_VERSION_MINOR == 14
+#include <c10/hip/HIPGuard.h>
+#include <c10/hip/HIPStream.h>
+#endif
 #ifdef VISION_CONSUMER_NATIVE_GPU
 #include <jyppx/liuding/core/device.hpp>
 #include <jyppx/liuding/vision/ops/deformable.hpp>
@@ -293,6 +299,19 @@ int main() try {
   }
   const auto check_musgd = [](const torch::Device& device,
                               tasks::MuSgdMath math) {
+    const bool capture = math == tasks::MuSgdMath::bf16_separate;
+#if defined(USE_ROCM) && TORCH_VERSION_MAJOR == 2 && TORCH_VERSION_MINOR == 14
+    const auto old_backend = at::globalContext().blasPreferredBackend();
+    const auto old_tf32 = at::globalContext().allowTF32CuBLAS();
+    std::unique_ptr<c10::cuda::CUDAStreamGuard> stream;
+    if (capture && device.is_cuda()) {
+      c10::cuda::getCurrentCUDAStream(device.index()).synchronize();
+      stream = std::make_unique<c10::cuda::CUDAStreamGuard>(
+          c10::cuda::getStreamFromPool(false, device.index()));
+      at::globalContext().setBlasPreferredBackend(at::BlasBackend::Cublas);
+      at::globalContext().setAllowTF32CuBLAS(false);
+    }
+#endif
     auto parameter = torch::ones(
         {2, 2}, torch::TensorOptions().device(device).requires_grad(true));
     parameter.mutable_grad() = torch::ones_like(parameter);
@@ -301,7 +320,7 @@ int main() try {
         {{.group_id = "matrix",
           .parameters = {{"weight", parameter}},
           .options = {.learning_rate = .01, .momentum = .9}}},
-        {.sgd = .674, .math = math});
+        {.sgd = .674, .math = math, .capture_directions = capture});
     optimizer.step();
     if (optimizer.completed_steps() != 1 ||
         torch::equal(parameter, torch::ones_like(parameter)) ||
@@ -315,7 +334,7 @@ int main() try {
         {{.group_id = "matrix",
           .parameters = {{"weight", restored_parameter}},
           .options = {.learning_rate = .01, .momentum = .9}}},
-        {.sgd = .674, .math = math});
+        {.sgd = .674, .math = math, .capture_directions = capture});
     restored.load_state(saved, jyppx::liuding::RestorePolicy::exact_only);
     if (saved.manifest().schema_version != 2 ||
         restored.learning_rates() != optimizer.learning_rates())
@@ -327,6 +346,20 @@ int main() try {
     if (!torch::equal(parameter, restored_parameter) ||
         MuSgdMemoryState(optimizer).blobs != MuSgdMemoryState(restored).blobs)
       throw std::runtime_error("installed MuSGD continuation differs");
+#if defined(USE_ROCM) && TORCH_VERSION_MAJOR == 2 && TORCH_VERSION_MINOR == 14
+    const bool graph_backend =
+        capture && device.is_cuda() &&
+        at::globalContext().blasPreferredBackend() == at::BlasBackend::Cublas;
+    if (optimizer.direction_graph_replays() != (graph_backend ? 2U : 0U) ||
+        restored.direction_graph_replays() != (graph_backend ? 1U : 0U))
+      throw std::runtime_error("installed MuSGD graph replay missing");
+    at::globalContext().setBlasPreferredBackend(old_backend);
+    at::globalContext().setAllowTF32CuBLAS(old_tf32);
+#else
+    if (optimizer.direction_graph_replays() != 0 ||
+        restored.direction_graph_replays() != 0)
+      throw std::runtime_error("installed MuSGD backend fallback mismatch");
+#endif
   };
   for (const auto math :
        {tasks::MuSgdMath::fp32_native, tasks::MuSgdMath::bf16_batched,

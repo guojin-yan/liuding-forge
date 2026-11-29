@@ -7,6 +7,8 @@
 #include <jyppx/liuding/vision/tasks/workflow/preflight.hpp>
 #include <jyppx/liuding/vision/tasks/workflow/suite.hpp>
 
+#include <torch/cuda.h>
+
 #include <chrono>
 #include <cmath>
 #include <fstream>
@@ -102,6 +104,30 @@ TEST_F(VisionTrainingTail, SeparateMuSgdPreflightAndTrainerUpdate) {
   const auto result = t::train_vision(request);
   EXPECT_EQ(result.fit.global_step, 1);
   EXPECT_TRUE(std::filesystem::is_regular_file(result.last_checkpoint));
+}
+TEST_F(VisionTrainingTail, CapturedMuSgdUpdateResumeAndRecipeBoundary) {
+  auto recipe = Recipe();
+  recipe.schema_version = 2;
+  recipe.model.architecture = "yolo26n";
+  recipe.optimizer_name = "musgd_bf16_separate";
+  recipe.musgd_capture_directions = true;
+  recipe.optimizer.learning_rate = .0001;
+  recipe.validation.reset();
+  if (torch::cuda::is_available()) recipe.device = Device(torch::kCUDA, 0);
+  t::TrainRequest request;
+  request.recipe = recipe;
+  request.output = root / "captured-musgd";
+  request.pause_after_updates = 1;
+  const auto first = t::train_vision(request);
+  ASSERT_EQ(first.fit.global_step, 1U);
+  request.resume = first.last_checkpoint;
+  request.output = root / "captured-resume";
+  request.pause_after_updates = 2;
+  const auto resumed = t::train_vision(request);
+  EXPECT_EQ(resumed.fit.global_step, 2U);
+  request.recipe.musgd_capture_directions = false;
+  request.output = root / "different-capture-policy";
+  EXPECT_THROW(t::train_vision(request), std::exception);
 }
 TEST_F(VisionTrainingTail, DropsOnlyTrainingTailAndKeepsValidationTail) {
   for (const auto drop : {false, true}) {

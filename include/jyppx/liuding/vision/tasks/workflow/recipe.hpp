@@ -94,6 +94,9 @@ struct RecipeSpec {
   WarmupCosineOptions scheduler;
   std::string optimizer_name = "sgd";
   double musgd_muon_weight = .5, musgd_sgd_weight = .5;
+  bool musgd_capture_directions = false;
+  ///< Schema2, separate BF16 MuSGD only; own a current GPU stream where
+  ///< supported.
   Device device{torch::kCPU};
   training::PrecisionMode precision = training::PrecisionMode::full;
   std::uint64_t seed = 0;

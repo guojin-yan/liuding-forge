@@ -688,10 +688,15 @@ RecipeSpec parse_recipe(std::string_view text,
     const auto& v = j["optimizer"];
     Keys(v, {"name", "learning_rate", "momentum", "weight_decay", "nesterov",
              "nominal_batch", "scale_weight_decay", "muon_weight", "sgd_weight",
-             "weight_decay_overrides"});
+             "weight_decay_overrides", "capture_directions"});
     r.optimizer_name = v.value("name", r.optimizer_name);
     r.musgd_muon_weight = v.value("muon_weight", r.musgd_muon_weight);
     r.musgd_sgd_weight = v.value("sgd_weight", r.musgd_sgd_weight);
+    if (v.contains("capture_directions") &&
+        !v["capture_directions"].is_boolean())
+      throw InvalidArgument("MuSGD capture_directions must be boolean");
+    r.musgd_capture_directions =
+        v.value("capture_directions", r.musgd_capture_directions);
     auto& o = r.optimizer;
     o.learning_rate = v.value("learning_rate", o.learning_rate);
     o.momentum = v.value("momentum", o.momentum);
@@ -1065,6 +1070,10 @@ void check_recipe(const RecipeSpec& r) {
     throw InvalidArgument(
         "YOLO26 per-batch warmup requires detection MuSGD, sum/carry "
         "accumulation, no update scheduler warmup, and valid hyperparameters");
+  if (r.musgd_capture_directions &&
+      (r.schema_version < 2 || r.optimizer_name != "musgd_bf16_separate"))
+    throw InvalidArgument(
+        "MuSGD direction capture requires schema2 musgd_bf16_separate");
   if (!std::isfinite(r.musgd_muon_weight) || r.musgd_muon_weight < 0 ||
       !std::isfinite(r.musgd_sgd_weight) || r.musgd_sgd_weight <= 0 ||
       ((r.musgd_muon_weight != .5 || r.musgd_sgd_weight != .5) &&
@@ -1510,6 +1519,7 @@ std::string recipe_json(const RecipeSpec& r) {
     j["optimizer"]["muon_weight"] = r.musgd_muon_weight;
     j["optimizer"]["sgd_weight"] = r.musgd_sgd_weight;
   }
+  if (r.musgd_capture_directions) j["optimizer"]["capture_directions"] = true;
   if (r.extension.batched_stem_gradient)
     j["extension"]["batched_stem_gradient"] = true;
   return j.dump(2);
