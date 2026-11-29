@@ -15,6 +15,31 @@
         {
           "architecture": "x86_64",
           "build_type": "Release",
+          "commit": "9d553a87c0bd1ed2642dd73da217c1bbe1d3214f",
+          "id": "windows-clang24-rocm101-gfx1100-9d553a8-rtdetr-batched-stem",
+          "distribution": "amd-rocm10.1.0",
+          "os": "windows-11",
+          "compiler": "AMD Clang 24.0.0 clang-cl",
+          "accelerator": "AMD Radeon PRO W7900 gfx1100; LibTorch2.14.0+rocm10.1.0; HIP SDK10.1.0",
+          "instrumentation": "复用已登记Release缓存与精确工具链，单设备单编译、依赖离线；仅RT-DETR首层训练选项及共享配方定向范围，不扩张版本、设备或完整发布矩阵。",
+          "tests": "必要stem7、配方3、共享2、结构3和安装1共16种分批通过、零跳过；保留初始编译/fixture失败。干净提交12产品文件、25库及3新鲜ABI程序身份一致，补结构3；非从零SDK重建或单次全绿。",
+          "quality_evidence": {
+            "native_contract": "默认关闭独立batched_stem_gradient，仅首层[32,3,3,3]、stride2的连续ROCm FP32可训练权重反向使用im2col/BMM/批维归约，保留原前向、输入梯度和持久状态；列及逐样本梯度临时张量合计至多512MiB，溢出安全，非总显存/后端工作区额度。",
+            "fallback_contract": "CPU/NVIDIA、其他dtype、autocast、eval/no-grad、strict、追踪/捕获及超限回退。非连续上游梯度和create_graph走原卷积反向，已进入优化路径后反向autocast拒绝；保存版本、冻结、重复、二阶及实际图捕获检查保留原2e-5/2e-4容差。早于2.14的保守回退不授未测版本资格。",
+            "workflow_contract": "独立schema2 extension.batched_stem_gradient绑定RT检测并参与恢复身份；false不新增字段、保持已有配方身份。schema1/其他任务拒绝开启，CPU导出副本清除训练开关。安装消费者实际CPU/GPU反向及SGD更新通过。",
+            "numerical_scope": "当前ABI实际产品无私有模型覆盖；六完整模型及与冻结私有ON/OFF映射共54文件15036张量、真实COCO B16首更新三组15文件4209张量均过原阈值，实际输入逐字相同；非最终任务质量证明。",
+            "training_scope": "当前产品ON/OFF/OFF/ON各64真实Trainer更新、5预热和59热窗，启动/数据/fit/process/RSS/commit/allocator/WDDM/engine完整留存。当前对照仍有明显热训练收益；相对Python资源准入引用原直接私有配对及显式数值映射，不称新产品/Python实测或相乘历史倍率。",
+            "retained_limitations": "本轮last/EMA cross及双方A/A六项严格末态比较全部失败且有限，原失败及资源/启动成本保留，不因基线也失败豁免。无AP/收敛、完整官方配方、其他设备速度或多算法整体达标资格。",
+            "clean_receipt_sha256": "4974cbaa738df36de855e74aecfd4b6ff8be64a08bd7b6792344a02054a25d6e",
+            "model_numeric_sha256": "53cff0899b07b5c1a3d0c60260360d089835a445947f871dce9c1b9a4119c92b",
+            "first_numeric_sha256": "71d114b1ddcd677b5178922202b33ed67cc9be6da4a7b8929889d5f370bb62a7",
+            "training_sha256": "22d3c74de12e415d2ad26c3eced69c1562a81080140cbb3da60d2850fc073ab9",
+            "decision_sha256": "31506113b9d6a5ba4b74438678d78df48cb40f1740429f0c2b6979126423d1af"
+          }
+        },
+        {
+          "architecture": "x86_64",
+          "build_type": "Release",
           "commit": "322305e1fd9b48b9a0bed2a530d89fb50737c84b",
           "id": "windows-clang24-rocm101-gfx1100-322305e-swin-derived-reuse",
           "distribution": "amd-rocm10.1.0",
@@ -4859,6 +4884,45 @@
       "distribution": "bundled-cuda",
       "status": "development-baseline",
       "verified_lanes": [
+        {
+          "architecture": "x86_64",
+          "build_type": "Release",
+          "commit": "9d553a87c0bd1ed2642dd73da217c1bbe1d3214f",
+          "id": "ubuntu22045-gcc114-cu126-sm75-9d553a8-rtdetr-batched-stem",
+          "distribution": "bundled-cuda",
+          "os": "ubuntu-22.04.5",
+          "compiler": "GCC 11.4.0; NVCC 12.6.3",
+          "accelerator": "NVIDIA RTX2060 sm75; LibTorch2.14.1+cu126; CUDA Toolkit12.6.3; driver580.178.04",
+          "instrumentation": "复用已登记Release缓存与精确工具链、单设备单编译、依赖离线；仅CPU/NVIDIA原路径及共享配方合同，不授ROCm优化数学或远端性能。",
+          "tests": "15项选择中14通过、1失败、零跳过；仅登记通过子集。原共享encoder GPU完整梯度比较在stem.1.conv.weight超原容差，保留原失败，不授该项通过资格。",
+          "quality_evidence": {
+            "scope": "新stem7、配方3、共享CPU1与结构3通过；NVIDIA优化primitive仅确认不适用，其余完整模型原路径实际执行。无AMD数学、远端速度/AP、新安装SDK或完整发布资格。",
+            "retained_failure": "失败为VisionRtDetrRecomputation.CudaFullGradientsFrozenAndRepeatedForwards；原五场景各两组相同OFF/OFF配置的10组诊断均过原容差，未复现该失败。原因未定，不归因基线噪声，不以绿色诊断替代失败检查。",
+            "receipt_sha256": "0627b1d95addd57ce7d2825b3786a347053b0db8373a5bafb58352ceac18b54d",
+            "closeout_sha256": "99b533532e618a36f1e66d24feb879712b8d8f69027e165513a27e0ed1037cba",
+            "diagnostic_sha256": "fb1854fd820c128ce2b6dfd0303b0cc1448d5a37350310bb3ba6b23f556ff306"
+          }
+        },
+        {
+          "architecture": "x86_64",
+          "build_type": "Release",
+          "commit": "9d553a87c0bd1ed2642dd73da217c1bbe1d3214f",
+          "id": "windows-msvc1944-cu126-sm86-9d553a8-rtdetr-batched-stem",
+          "distribution": "bundled-cuda",
+          "os": "windows-11",
+          "compiler": "MSVC 19.44; NVCC 12.9",
+          "accelerator": "NVIDIA RTX3060 Laptop sm86; LibTorch2.14.1+cu126; CUDA Toolkit12.9; driver576.02",
+          "instrumentation": "复用已登记Release缓存与精确工具链、单设备单编译、依赖离线；仅CPU/NVIDIA原路径及共享配方合同，不授ROCm优化数学或远端性能。",
+          "tests": "15项选择中13通过、2失败、零跳过；只登记通过子集。新增stem GPU完整梯度在stem.1.conv.weight超原容差，不授该失败项通过资格；原Python/缓存配置失败保留。",
+          "quality_evidence": {
+            "scope": "新stem中6项通过；配方3、共享encoder2和结构3仅补首次未运行部分，结果按本收据登记。NVIDIA优化primitive合同只确认不适用后返回，其余完整模型原路径实际执行；无AMD数学、完整CUDA数值回归、远端速度/AP、新安装SDK或完整发布资格。",
+            "retained_failure": "失败检查：VisionRtDetrStemGradient.CudaFullGradientsFrozenAndRepeatedForwards, VisionRtDetrRecomputation.CudaFullGradientsFrozenAndRepeatedForwards。原2e-5/2e-4保留，未重跑到绿、未删除场景；原因仍待定位，不将不适用ROCm分支推断为完整数值通过。",
+            "environment": "旧Python与原生依赖缓存缺失，离线恢复相同版本材料并保留缓存路径；新checker解释器显式复用已有参考环境site-packages，不授原checker完整身份或未运行参考套件资格。",
+            "receipt_sha256": "2afc8113fcfcbc0eb47bb7e7bce123b205f97d870fb037d1a09cae9141251b0e",
+            "closeout_sha256": "be87504f9747f4cd39b62f758a0da2caa4858ca954fa66b816fb8db8f932b891",
+            "cache_manifest_sha256": "fc3ab4aaf87c7169dba914a69418416a4e21c787943c2e13e06069d4e876867e"
+          }
+        },
         {
           "architecture": "x86_64",
           "build_type": "Release",
