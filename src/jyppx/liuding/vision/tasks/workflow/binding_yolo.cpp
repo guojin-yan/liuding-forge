@@ -133,6 +133,9 @@ void bind_yolo(const RecipeSpec& r, TaskBinding& b,
         b.yolo.detection.dfl_gain = loss.dfl_gain;
         b.yolo.detection.max_assignment_pairs = loss.max_assignment_pairs;
         b.yolo.detection.max_targets = data.max_targets;
+        if (loss.candidate_side_policy ==
+            YoloCandidateSidePolicy::first_stride_threshold)
+          b.yolo.detection.assignment_small_side_threshold = d.strides.front();
         b.yolo.one_to_one_topk = loss.one_to_one_topk;
         b.yolo.fixed_branch_gains = loss.fixed_branch_gains;
         b.yolo.fixed_many_gain = loss.fixed_many_gain;

@@ -8,6 +8,7 @@
 #include <jyppx/liuding/foundation/version.hpp>
 #include <jyppx/liuding/vision/tasks/training/musgd.hpp>
 #include <jyppx/liuding/vision/tasks/training/weight_conversion.hpp>
+#include <jyppx/liuding/vision/tasks/workflow/binding.hpp>
 #include <jyppx/liuding/vision/tasks/workflow/export.hpp>
 #include <jyppx/liuding/vision/tasks/workflow/output.hpp>
 #include <jyppx/liuding/vision/tasks/workflow/preflight.hpp>
@@ -503,14 +504,26 @@ int main() try {
                               .one_to_one_topk = 8,
                               .fixed_branch_gains = true};
   criterion_recipe.yolo26_loss->max_assignment_pairs = 16777216;
+  criterion_recipe.yolo26_loss->candidate_side_policy =
+      tasks::YoloCandidateSidePolicy::first_stride_threshold;
   const auto criterion_roundtrip = tasks::parse_recipe(
       tasks::recipe_json(criterion_recipe), std::filesystem::current_path());
   if (!criterion_roundtrip.yolo26_loss ||
       criterion_roundtrip.yolo26_loss->one_to_one_topk != 8 ||
       criterion_roundtrip.yolo26_loss->max_assignment_pairs != 16777216 ||
+      criterion_roundtrip.yolo26_loss->candidate_side_policy !=
+          tasks::YoloCandidateSidePolicy::first_stride_threshold ||
       tasks::recipe_identity(criterion_recipe) !=
           tasks::recipe_identity(criterion_roundtrip))
     throw std::runtime_error("installed YOLO26 criterion roundtrip mismatch");
+#ifdef VISION_CONSUMER_MODELS_YOLO
+  {
+    const auto threshold_binding = tasks::bind_task(criterion_roundtrip);
+    if (threshold_binding.yolo.detection.assignment_small_side_threshold != 8.)
+      throw std::runtime_error(
+          "installed YOLO26 candidate policy binding mismatch");
+  }
+#endif
   tasks::TrainRequest measured;
   measured.phase_observer = [](std::string_view) {};
   measured.event_observer = [](const jyppx::liuding::training::CallbackEvent&) {

@@ -271,6 +271,33 @@ void CheckBoundYolo26CandidateFloor(const Device& device) {
                            target.slice(1, 2, 6).expand({3, 4})));
   EXPECT_TRUE(
       (assigned.scores[0].index_select(0, expected) > 0).all().item<bool>());
+  recipe.yolo26_loss.emplace();
+  const auto default_identity = t::recipe_identity(recipe);
+  const auto default_json = t::recipe_json(recipe);
+  EXPECT_EQ(default_json.find("candidate_side_policy"), std::string::npos);
+  auto explicit_default = default_json;
+  const auto section = explicit_default.find("\"yolo26_loss\": {");
+  ASSERT_NE(section, std::string::npos);
+  explicit_default.insert(
+      section + std::string("\"yolo26_loss\": {").size(),
+      "\"candidate_side_policy\":\"minimum-second-stride\",");
+  EXPECT_EQ(t::recipe_identity(t::parse_recipe(
+                explicit_default, std::filesystem::current_path())),
+            default_identity);
+  recipe.yolo26_loss->candidate_side_policy =
+      t::YoloCandidateSidePolicy::first_stride_threshold;
+  EXPECT_NE(t::recipe_identity(recipe), default_identity);
+  const auto restored =
+      t::parse_recipe(t::recipe_json(recipe), std::filesystem::current_path());
+  EXPECT_EQ(t::recipe_identity(restored), t::recipe_identity(recipe));
+  const auto threshold_binding = t::bind_task(restored);
+  const auto threshold_assignment = t::assign_yolo_targets(
+      prediction, target, threshold_binding.yolo.detection);
+  // The earlier pinned reference leaves width11.5 unchanged. Only x12 fits;
+  // the short height still expands about y4 and admits the P4 center (8,8).
+  EXPECT_TRUE(
+      torch::equal(threshold_assignment.foreground[0].nonzero().flatten(),
+                   torch::tensor({1, 16}, expected.options())));
 }
 
 TEST(VisionYoloNumerics, BoundYolo26ExpandsSidesBetweenFirstTwoStridesCpu) {

@@ -30,6 +30,12 @@ struct ModelSpec {
   std::int64_t rtdetr_max_encoder_elements = 16777216;
   ///< RT-DETR encoder allocation bound; nondefault values bind run identity.
 };
+/** @brief Axis-aligned candidate expansion policy, independent of loss gains.
+ */
+enum class YoloCandidateSidePolicy : std::uint8_t {
+  minimum_second_stride = 1,   ///< Floor every candidate side to stride[1].
+  first_stride_threshold = 2,  ///< Expand only sides below stride[0].
+};
 /** @brief Optional explicit YOLO26 detection criterion; no upstream defaults
  * are inferred from a weight filename. */
 struct Yolo26LossRecipe {
@@ -39,6 +45,11 @@ struct Yolo26LossRecipe {
   double fixed_many_gain = 1., fixed_one_gain = 1.;
   std::int64_t max_assignment_pairs = 1048576;
   ///< Positive per-image GT*anchor work bound, at most 2^30; not a VRAM cap.
+  YoloCandidateSidePolicy candidate_side_policy =
+      YoloCandidateSidePolicy::minimum_second_stride;
+  ///< Both policies expand about the center to stride[1] (or stride[0] for a
+  ///< single level). They never change the regression target. Nondefault
+  ///< policy participates in recipe/resume identity.
 };
 /** @brief Explicit per-batch YOLO26 warmup policy compatible with Ultralytics.
  */

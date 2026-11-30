@@ -422,7 +422,7 @@ RecipeSpec parse_recipe(std::string_view text,
     const auto& loss = j["yolo26_loss"];
     Keys(loss, {"box_gain", "class_gain", "dfl_gain", "one_to_one_topk",
                 "fixed_branch_gains", "fixed_many_gain", "fixed_one_gain",
-                "max_assignment_pairs"});
+                "max_assignment_pairs", "candidate_side_policy"});
     for (const auto* field : {"box_gain", "class_gain", "dfl_gain",
                               "fixed_many_gain", "fixed_one_gain"})
       if (loss.contains(field) && !loss[field].is_number())
@@ -431,6 +431,19 @@ RecipeSpec parse_recipe(std::string_view text,
         !loss["fixed_branch_gains"].is_boolean())
       throw InvalidArgument("YOLO26 fixed branch policy must be boolean");
     Yolo26LossRecipe options;
+    if (loss.contains("candidate_side_policy")) {
+      if (!loss["candidate_side_policy"].is_string())
+        throw InvalidArgument("YOLO26 candidate side policy must be a string");
+      const auto policy = loss["candidate_side_policy"].get<std::string>();
+      if (policy == "minimum-second-stride")
+        options.candidate_side_policy =
+            YoloCandidateSidePolicy::minimum_second_stride;
+      else if (policy == "first-stride-threshold")
+        options.candidate_side_policy =
+            YoloCandidateSidePolicy::first_stride_threshold;
+      else
+        throw InvalidArgument("Unknown YOLO26 candidate side policy");
+    }
     options.box_gain = loss.value("box_gain", options.box_gain);
     options.class_gain = loss.value("class_gain", options.class_gain);
     options.dfl_gain = loss.value("dfl_gain", options.dfl_gain);
@@ -925,6 +938,10 @@ void check_recipe(const RecipeSpec& r) {
         r.model.task != TaskKind::detect || loss.one_to_one_topk < 1 ||
         loss.one_to_one_topk > 10000 || loss.max_assignment_pairs < 1 ||
         loss.max_assignment_pairs > (1LL << 30) ||
+        (loss.candidate_side_policy !=
+             YoloCandidateSidePolicy::minimum_second_stride &&
+         loss.candidate_side_policy !=
+             YoloCandidateSidePolicy::first_stride_threshold) ||
         (!loss.fixed_branch_gains &&
          (loss.fixed_many_gain != 1. || loss.fixed_one_gain != 1.)))
       throw InvalidArgument(
@@ -1453,6 +1470,9 @@ std::string recipe_json(const RecipeSpec& r) {
                         {"fixed_one_gain", loss.fixed_one_gain}};
     if (loss.max_assignment_pairs != 1048576)
       j["yolo26_loss"]["max_assignment_pairs"] = loss.max_assignment_pairs;
+    if (loss.candidate_side_policy ==
+        YoloCandidateSidePolicy::first_stride_threshold)
+      j["yolo26_loss"]["candidate_side_policy"] = "first-stride-threshold";
   }
   if (r.yolo26_warmup.enabled)
     j["yolo26_warmup"] = {{"enabled", true},

@@ -1543,7 +1543,8 @@ TEST_F(VisionContracts, Yolo26ExplicitLossRecipeRoundTripAndBinding) {
         R"({"one_to_one_topk":10001})", R"({"one_to_one_topk":1.5})",
         R"({"box_gain":-1})", R"({"class_gain":true})", R"({"dfl_gain":"1"})",
         R"({"fixed_branch_gains":1})", R"({"fixed_one_gain":2})",
-        R"({"unknown":1})"}) {
+        R"({"candidate_side_policy":true})",
+        R"({"candidate_side_policy":"unknown"})", R"({"unknown":1})"}) {
     const auto json =
         std::string(
             R"({"model":{"architecture":"yolo26n"},"dataset":{"format":"coco","source":"a.json"},"yolo26_loss":)") +
@@ -1552,6 +1553,10 @@ TEST_F(VisionContracts, Yolo26ExplicitLossRecipeRoundTripAndBinding) {
                  InvalidArgument)
         << invalid;
   }
+  recipe.model.task = t::TaskKind::detect;
+  recipe.yolo26_loss->candidate_side_policy =
+      static_cast<t::YoloCandidateSidePolicy>(0);
+  EXPECT_THROW(t::check_recipe(recipe), InvalidArgument);
 }
 
 TEST_F(VisionContracts, AnnotationBudgetsRoundTripAndBindResumeIdentity) {
