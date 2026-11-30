@@ -232,6 +232,47 @@ int main() try {
   };
   const auto cpu_segmentation =
       check_segmentation_loss(torch::Device(torch::kCPU));
+  const auto check_pose_loss = [](torch::Device device) {
+    tasks::YoloTaskOptions options;
+    options.task = tasks::TaskKind::pose;
+    options.generation26 = options.end_to_end = true;
+    options.one_to_many_initial = .8;
+    options.keypoints = 2;
+    options.keypoint_dimensions = 3;
+    options.detection.num_classes = 2;
+    options.detection.reg_max = 1;
+    auto values = torch::linspace(-1., 2., 16 * 21).view({1, 16, 21});
+    values.slice(1, 0, 4).fill_(2);
+    std::array<torch::Tensor, 2> raw{
+        values.to(device).detach().clone().requires_grad_(true),
+        values.to(device).detach().clone().requires_grad_(true)};
+    tasks::TaskTargets target{
+        .boxes = torch::tensor({0.f, 1.f, 2.f, 2.f, 30.f, 30.f})
+                     .view({1, 6})
+                     .to(device),
+        .keypoints = torch::tensor({4.f, 4.f, 1.f, 24.f, 24.f, 2.f})
+                         .view({1, 2, 3})
+                         .to(device)};
+    std::size_t flow_calls = 0;
+    const auto loss = tasks::yolo_task_loss(raw, target, {32, 32}, options, 0,
+                                            [&](const torch::Tensor& residual) {
+                                              ++flow_calls;
+                                              return -residual.square().sum(1);
+                                            });
+    if (flow_calls == 0 || !torch::isfinite(loss.total).item<bool>())
+      throw std::runtime_error("installed pose flow/loss mismatch");
+    loss.total.backward();
+    std::vector<torch::Tensor> result{loss.total.detach().cpu()};
+    for (const auto& value : raw) {
+      if (!value.grad().defined() ||
+          !torch::isfinite(value.grad()).all().item<bool>() ||
+          value.grad().abs().sum().item<double>() == 0)
+        throw std::runtime_error("installed pose adjoint mismatch");
+      result.push_back(value.grad().cpu());
+    }
+    return result;
+  };
+  const auto cpu_pose = check_pose_loss(torch::Device(torch::kCPU));
 #ifdef VISION_CONSUMER_NATIVE_GPU
   {
     if (!jyppx::liuding::cuda_is_available())
@@ -286,6 +327,10 @@ int main() try {
       if (!torch::allclose(cpu_segmentation[i], gpu_segmentation[i], 2e-4,
                            2e-5))
         throw std::runtime_error("installed segmentation CPU/GPU mismatch");
+    const auto gpu_pose = check_pose_loss(torch::Device(torch::kCUDA, 0));
+    for (std::size_t i = 0; i < cpu_pose.size(); ++i)
+      if (!torch::allclose(cpu_pose[i], gpu_pose[i], 2e-4, 2e-5))
+        throw std::runtime_error("installed pose CPU/GPU mismatch");
   }
 #endif
   {

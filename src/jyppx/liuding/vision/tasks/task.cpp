@@ -6,6 +6,7 @@
 #include "training/class_weights.hpp"
 #include "yolo26_obb.hpp"
 #include "yolo_detection_detail.hpp"
+#include "yolo_task_indices.hpp"
 
 #include <jyppx/liuding/foundation/error.hpp>
 #include <jyppx/liuding/vision/ops/rotated.hpp>
@@ -379,38 +380,38 @@ TaskLoss Branch(const Tensor& raw, const Tensor& proto, const Tensor& semantic,
       throw ResourceExhausted("Instance mask/prototype work bound exceeded");
     auto prototypes = detached_proto ? proto.detach() : proto;
     auto mask_loss = proto.sum() * 0;
-    for (I i = 0; i < positive.size(0); ++i) {
-      const I b = positive[i][0].item<I>(), a = positive[i][1].item<I>(),
-              row = assigned.target_indices[b][a].item<I>();
-      auto coefficients = raw[b]
-                              .slice(0, base, base + o.mask_channels)
-                              .select(1, a)
-                              .to(torch::kFloat32);
-      auto logits = torch::matmul(coefficients,
-                                  prototypes[b].to(torch::kFloat32).flatten(1))
-                        .view({h, w});
-      auto target = torch::nn::functional::interpolate(
-                        t.masks[row]
-                            .to(torch::kFloat32)
-                            .view({1, 1, t.masks.size(1), t.masks.size(2)}),
-                        torch::nn::functional::InterpolateFuncOptions()
-                            .size(std::vector<I>{h, w})
-                            .mode(torch::kNearest))
-                        .view({h, w});
-      auto box = t.boxes[row].slice(0, 2, 6).to(torch::kFloat32);
-      auto xs = torch::arange(w, logits.options()).view({1, -1}),
-           ys = torch::arange(h, logits.options()).view({-1, 1});
-      auto inside = (xs >= box[0] * w / size[1]) & (xs < box[2] * w / size[1]) &
-                    (ys >= box[1] * h / size[0]) & (ys < box[3] * h / size[0]);
-      auto area = inside.sum().clamp_min(1).to(torch::kFloat32);
-      mask_loss = mask_loss + (Bce(logits, target) * inside).sum() / area *
-                                  assigned.scores[b][a].sum();
-    }
+    detail::visit_yolo_positive_indices(
+        positive, assigned.target_indices, [&](I b, I a, I row) {
+          auto coefficients = raw[b]
+                                  .slice(0, base, base + o.mask_channels)
+                                  .select(1, a)
+                                  .to(torch::kFloat32);
+          auto logits =
+              torch::matmul(coefficients,
+                            prototypes[b].to(torch::kFloat32).flatten(1))
+                  .view({h, w});
+          auto target = torch::nn::functional::interpolate(
+                            t.masks[row]
+                                .to(torch::kFloat32)
+                                .view({1, 1, t.masks.size(1), t.masks.size(2)}),
+                            torch::nn::functional::InterpolateFuncOptions()
+                                .size(std::vector<I>{h, w})
+                                .mode(torch::kNearest))
+                            .view({h, w});
+          auto box = t.boxes[row].slice(0, 2, 6).to(torch::kFloat32);
+          auto xs = torch::arange(w, logits.options()).view({1, -1}),
+               ys = torch::arange(h, logits.options()).view({-1, 1});
+          auto inside =
+              (xs >= box[0] * w / size[1]) & (xs < box[2] * w / size[1]) &
+              (ys >= box[1] * h / size[0]) & (ys < box[3] * h / size[0]);
+          auto area = inside.sum().clamp_min(1).to(torch::kFloat32);
+          mask_loss = mask_loss + (Bce(logits, target) * inside).sum() / area *
+                                      assigned.scores[b][a].sum();
+        });
     result.components["mask"] = mask_loss / norm;
     if (o.generation26 && semantic.defined() && !detached_proto) {
       auto semantic_target = torch::zeros_like(semantic);
-      for (I row = 0; row < t.boxes.size(0); ++row) {
-        const I b = t.boxes[row][0].item<I>(), c = t.boxes[row][1].item<I>();
+      detail::visit_yolo_target_labels(t.boxes, [&](I row, I b, I c) {
         auto mask =
             torch::nn::functional::interpolate(
                 t.masks[row]
@@ -422,7 +423,7 @@ TaskLoss Branch(const Tensor& raw, const Tensor& proto, const Tensor& semantic,
                 .view({semantic.size(2), semantic.size(3)});
         semantic_target[b][c].copy_(
             torch::maximum(semantic_target[b][c], mask));
-      }
+      });
       result.components["semantic"] =
           Bce(semantic.to(torch::kFloat32), semantic_target).mean();
     }
@@ -440,51 +441,53 @@ TaskLoss Branch(const Tensor& raw, const Tensor& proto, const Tensor& semantic,
       sigmas.assign(static_cast<std::size_t>(o.keypoints), 1. / o.keypoints);
     auto sigma_tensor =
         torch::tensor(sigmas, raw.options().dtype(torch::kFloat32));
-    for (I i = 0; i < positive.size(0); ++i) {
-      const I b = positive[i][0].item<I>(), a = positive[i][1].item<I>(),
-              row = assigned.target_indices[b][a].item<I>();
-      auto kpt = raw[b]
-                     .slice(0, base, base + o.keypoints * o.keypoint_dimensions)
-                     .select(1, a)
-                     .view({o.keypoints, o.keypoint_dimensions})
-                     .to(torch::kFloat32);
-      auto stride = prediction.strides[a];
-      auto xy = (kpt.slice(1, 0, 2) * (o.generation26 ? 1. : 2.) +
-                 prediction.anchor_points[a] - (o.generation26 ? 0. : .5)) *
-                stride;
-      auto target = t.keypoints[row].to(torch::kFloat32);
-      auto visible = target.select(1, 2) > 0;
-      auto weight = assigned.scores[b][a].sum();
-      auto box = t.boxes[row];
-      auto area = ((box[4] - box[2]) * (box[5] - box[3])).clamp_min(eps);
-      auto distance = (xy - target.slice(1, 0, 2)).square().sum(1);
-      auto oks =
-          1 - torch::exp(-distance / (8 * sigma_tensor.square() * area + eps));
-      pose_loss = pose_loss +
-                  (oks * visible).sum() / visible.sum().clamp_min(1) * weight;
-      if (o.keypoint_dimensions == 3)
-        visibility =
-            visibility +
-            Bce(kpt.select(1, 2), visible.to(torch::kFloat32)).mean() * weight;
-      if (o.generation26) {
-        if (!flow)
-          throw InvalidArgument(
-              "YOLO26 pose training requires its model-owned flow binding");
-        auto sigma = raw[b]
-                         .slice(0, base + o.keypoints * o.keypoint_dimensions)
-                         .select(1, a)
-                         .view({o.keypoints, 2})
-                         .to(torch::kFloat32)
-                         .sigmoid()
-                         .clamp_min(eps);
-        auto residual = (xy - target.slice(1, 0, 2)) / stride / sigma;
-        auto log_probability = flow(residual);
-        auto likelihood = sigma.log() - log_probability.unsqueeze(1) +
-                          (2 * sigma).log() + residual.abs();
-        rle = rle + (likelihood * visible.unsqueeze(1)).sum() /
-                        visible.sum().clamp_min(1) * weight;
-      }
-    }
+    detail::visit_yolo_positive_indices(
+        positive, assigned.target_indices, [&](I b, I a, I row) {
+          auto kpt =
+              raw[b]
+                  .slice(0, base, base + o.keypoints * o.keypoint_dimensions)
+                  .select(1, a)
+                  .view({o.keypoints, o.keypoint_dimensions})
+                  .to(torch::kFloat32);
+          auto stride = prediction.strides[a];
+          auto xy = (kpt.slice(1, 0, 2) * (o.generation26 ? 1. : 2.) +
+                     prediction.anchor_points[a] - (o.generation26 ? 0. : .5)) *
+                    stride;
+          auto target = t.keypoints[row].to(torch::kFloat32);
+          auto visible = target.select(1, 2) > 0;
+          auto weight = assigned.scores[b][a].sum();
+          auto box = t.boxes[row];
+          auto area = ((box[4] - box[2]) * (box[5] - box[3])).clamp_min(eps);
+          auto distance = (xy - target.slice(1, 0, 2)).square().sum(1);
+          auto oks = 1 - torch::exp(-distance /
+                                    (8 * sigma_tensor.square() * area + eps));
+          pose_loss = pose_loss + (oks * visible).sum() /
+                                      visible.sum().clamp_min(1) * weight;
+          if (o.keypoint_dimensions == 3)
+            visibility =
+                visibility +
+                Bce(kpt.select(1, 2), visible.to(torch::kFloat32)).mean() *
+                    weight;
+          if (o.generation26) {
+            if (!flow)
+              throw InvalidArgument(
+                  "YOLO26 pose training requires its model-owned flow binding");
+            auto sigma =
+                raw[b]
+                    .slice(0, base + o.keypoints * o.keypoint_dimensions)
+                    .select(1, a)
+                    .view({o.keypoints, 2})
+                    .to(torch::kFloat32)
+                    .sigmoid()
+                    .clamp_min(eps);
+            auto residual = (xy - target.slice(1, 0, 2)) / stride / sigma;
+            auto log_probability = flow(residual);
+            auto likelihood = sigma.log() - log_probability.unsqueeze(1) +
+                              (2 * sigma).log() + residual.abs();
+            rle = rle + (likelihood * visible.unsqueeze(1)).sum() /
+                            visible.sum().clamp_min(1) * weight;
+          }
+        });
     result.components["pose"] = pose_loss / norm;
     result.components["visibility"] = visibility / norm;
     if (o.generation26) result.components["flow"] = rle / norm;
