@@ -5,6 +5,8 @@
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
 
+#include "detail/lamb_norm_batch.hpp"
+
 #include <jyppx/liuding/optim/lamb_adapter.hpp>
 
 #include <torch/optim/optimizer.h>
@@ -15,6 +17,7 @@
 #include <cstdint>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <utility>
 #include <vector>
 
@@ -163,11 +166,16 @@ class NativeLambOptimizer final : public torch::optim::Optimizer {
       TORCH_CHECK(options != nullptr, "Invalid native LAMB option type");
       const auto [beta1, beta2] = options->betas();
 
+      std::optional<lamb_detail::LambNormBatch> norm_batch;
+      if (lamb_detail::CanBatchLambNorms(group.params()))
+        norm_batch.emplace(options->lr(), kMaximumWeightNorm);
+
       for (auto& parameter : group.params()) {
         auto gradient = parameter.grad();
         if (!gradient.defined()) {
           continue;
         }
+        if (norm_batch) norm_batch->prepare(parameter.nbytes());
 
         const auto key = parameter.unsafeGetTensorImpl();
         auto iterator = state().find(key);
@@ -207,6 +215,11 @@ class NativeLambOptimizer final : public torch::optim::Optimizer {
           direction.add_(parameter, options->weight_decay());
         }
 
+        if (norm_batch) {
+          norm_batch->append(parameter, std::move(direction));
+          continue;
+        }
+
         const auto weight_norm =
             std::min(parameter.norm().item<double>(), kMaximumWeightNorm);
         const auto direction_norm = direction.norm().item<double>();
@@ -215,6 +228,7 @@ class NativeLambOptimizer final : public torch::optim::Optimizer {
                                      : weight_norm / direction_norm;
         parameter.add_(direction, -options->lr() * trust_ratio);
       }
+      if (norm_batch) norm_batch->flush();
     }
     return loss;
   }

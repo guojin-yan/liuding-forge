@@ -5,6 +5,8 @@
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
 
+#include "../../../src/jyppx/liuding/optim/detail/lamb_norm_batch.hpp"
+
 #include <jyppx/liuding/foundation/error.hpp>
 #include <jyppx/liuding/optim/lamb_adapter.hpp>
 
@@ -14,13 +16,16 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <gtest/gtest.h>
+#include <iomanip>
 #include <limits>
 #include <map>
 #include <memory>
 #include <span>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -36,6 +41,37 @@ using jyppx::liuding::optim::LambOptimizerAdapter;
 using jyppx::liuding::optim::LambOptimizerCheckpointOptions;
 using jyppx::liuding::optim::LambOptimizerCheckpointParticipant;
 using jyppx::liuding::optim::LambParameterGroup;
+namespace lamb_batch = jyppx::liuding::optim::lamb_detail;
+
+/** @brief Original per-parameter tensor math used as an exact GPU oracle. */
+struct TensorLambReference {
+  Tensor parameter, first, second;
+  std::int64_t step = 0;
+  explicit TensorLambReference(Tensor value)
+      : parameter(std::move(value)),
+        first(torch::zeros_like(parameter)),
+        second(torch::zeros_like(parameter)) {}
+  void update(const LambAdapterOptions& options) {
+    if (!parameter.grad().defined()) return;
+    torch::NoGradGuard guard;
+    auto gradient =
+        options.maximize ? parameter.grad().neg() : parameter.grad();
+    first.mul_(options.beta1).add_(gradient, 1 - options.beta1);
+    second.mul_(options.beta2).addcmul_(gradient, gradient, 1 - options.beta2);
+    ++step;
+    auto direction = first.div(1 - std::pow(options.beta1, step))
+                         .div_(second.div(1 - std::pow(options.beta2, step))
+                                   .sqrt()
+                                   .add_(options.epsilon));
+    if (options.weight_decay) direction.add_(parameter, options.weight_decay);
+    const auto weight_norm = std::min(parameter.norm().item<double>(), 10.);
+    const auto direction_norm = direction.norm().item<double>();
+    const auto trust = weight_norm == 0. || direction_norm == 0.
+                           ? 1.
+                           : weight_norm / direction_norm;
+    parameter.add_(direction, -options.learning_rate * trust);
+  }
+};
 
 /** @brief In-memory participant store used for storage-neutral state tests. */
 class MemoryStateStore final : public jyppx::liuding::StateWriter,
@@ -783,6 +819,240 @@ TEST(LambOptimizerAdapterTest, SupportsCpuBfloat16AndCudaCapability) {
     EXPECT_NO_THROW(cuda_optimizer.step());
     EXPECT_TRUE(cuda.is_cuda());
     EXPECT_TRUE(torch::isfinite(cuda).all().item<bool>());
+  }
+}
+
+TEST(LambOptimizerAdapterCudaTest,
+     BatchedNormEligibilityRejectsDependentStorage) {
+  auto cpu = make_parameter({8}, torch::kFloat32);
+  cpu.mutable_grad() = torch::ones_like(cpu);
+  EXPECT_FALSE(lamb_batch::CanBatchLambNorms(std::vector<Tensor>{cpu}));
+  if (!torch::cuda::is_available()) GTEST_SKIP() << "GPU unavailable";
+  const auto device = torch::Device(torch::kCUDA, 0);
+  auto first = make_parameter({8}, torch::kFloat32, device);
+  auto second = make_parameter({8}, torch::kFloat32, device);
+  first.mutable_grad() = torch::ones_like(first);
+  second.mutable_grad() = torch::ones_like(second);
+#if defined(USE_ROCM) &&        \
+    (TORCH_VERSION_MAJOR > 2 || \
+     (TORCH_VERSION_MAJOR == 2 && TORCH_VERSION_MINOR >= 14))
+  constexpr bool supported = true;
+#else
+  constexpr bool supported = false;
+#endif
+  EXPECT_EQ(lamb_batch::CanBatchLambNorms(std::vector<Tensor>{first, second}),
+            supported);
+  second.mutable_grad() = first.detach();
+  EXPECT_FALSE(
+      lamb_batch::CanBatchLambNorms(std::vector<Tensor>{first, second}));
+  second.mutable_grad() = torch::ones_like(second);
+  auto storage = torch::randn({16}, first.options().requires_grad(false));
+  auto left = storage.narrow(0, 0, 8).detach().set_requires_grad(true);
+  auto right = storage.narrow(0, 4, 8).detach().set_requires_grad(true);
+  left.mutable_grad() = torch::ones_like(left);
+  right.mutable_grad() = torch::ones_like(right);
+  EXPECT_FALSE(lamb_batch::CanBatchLambNorms(std::vector<Tensor>{left, right}));
+  right = storage.narrow(0, 8, 8).detach().set_requires_grad(true);
+  right.mutable_grad() = torch::ones_like(right);
+  EXPECT_EQ(lamb_batch::CanBatchLambNorms(std::vector<Tensor>{left, right}),
+            supported);
+  auto matrix = make_parameter({2, 3}, torch::kFloat32, device);
+  matrix.mutable_grad() = torch::ones({3, 2}, matrix.options()).transpose(0, 1);
+  EXPECT_FALSE(lamb_batch::CanBatchLambNorms(std::vector<Tensor>{matrix}));
+  auto wide = make_parameter({4}, torch::kFloat64, device);
+  wide.mutable_grad() = torch::ones_like(wide);
+  EXPECT_FALSE(lamb_batch::CanBatchLambNorms(std::vector<Tensor>{wide}));
+#if defined(USE_ROCM) &&        \
+    (TORCH_VERSION_MAJOR > 2 || \
+     (TORCH_VERSION_MAJOR == 2 && TORCH_VERSION_MINOR >= 14))
+  {
+    const auto stream = c10::cuda::getStreamFromPool();
+    c10::cuda::CUDAStreamGuard guard(stream);
+    auto scratch = torch::ones_like(first);
+    stream.synchronize();
+    at::cuda::CUDAGraph graph;
+    graph.capture_begin();
+    scratch.mul_(1.);
+    EXPECT_FALSE(
+        lamb_batch::CanBatchLambNorms(std::vector<Tensor>{first, second}));
+    graph.capture_end();
+    stream.synchronize();
+  }
+  EXPECT_TRUE(
+      lamb_batch::CanBatchLambNorms(std::vector<Tensor>{first, second}));
+#endif
+}
+
+TEST(LambOptimizerAdapterCudaTest, BatchedNormGroupsKeepCompleteScalarState) {
+  if (!torch::cuda::is_available()) GTEST_SKIP() << "GPU unavailable";
+  torch::manual_seed(20261201);
+  const auto device = torch::Device(torch::kCUDA, 0);
+  std::vector<Tensor> parameters;
+  std::vector<TensorLambReference> reference;
+  std::vector<std::int64_t> versions;
+  std::vector<LambAdapterOptions> options{{.learning_rate = .001,
+                                           .beta1 = .82,
+                                           .beta2 = .973,
+                                           .epsilon = 2e-8,
+                                           .weight_decay = .025},
+                                          {.learning_rate = .006,
+                                           .beta1 = .91,
+                                           .beta2 = .995,
+                                           .epsilon = 3e-7,
+                                           .weight_decay = .01,
+                                           .maximize = true}};
+  std::vector<LambParameterGroup> groups(2);
+  groups[0].group_id = "regularized";
+  groups[1].group_id = "maximizing";
+  const std::int64_t sizes[] = {1, 255, 4097, 524289, 2097153, 31, 4096};
+  for (std::size_t i = 0; i < 38; ++i) {
+    auto p = make_parameter({sizes[i % 7]}, torch::kFloat32, device);
+    if (i == 0) {
+      torch::NoGradGuard guard;
+      p.zero_();
+    }
+    parameters.push_back(p);
+    versions.push_back(p._version());
+    reference.emplace_back(p.detach().clone().set_requires_grad(true));
+    groups[i < 35 ? 0 : 1].parameters.push_back({std::to_string(i), p});
+  }
+  groups[0].options = options[0];
+  groups[1].options = options[1];
+  auto optimizer =
+      std::make_shared<LambOptimizerAdapter>("optimizer.lamb.batch", groups);
+  LambOptimizerCheckpointParticipant participant(optimizer);
+  for (int iteration = 1; iteration <= 8; ++iteration) {
+    if (iteration == 4 || iteration == 7) {
+      options[0].learning_rate = iteration == 4 ? .00345 : .0004;
+      options[1].learning_rate = iteration == 4 ? 0. : .007;
+      optimizer->set_learning_rates(
+          {options[0].learning_rate, options[1].learning_rate});
+    }
+    for (std::size_t i = 0; i < parameters.size(); ++i) {
+      auto& p = parameters[i];
+      auto& r = reference[i];
+      if (iteration > 1 && (i + iteration) % 7 == 0) {
+        p.mutable_grad() = Tensor();
+        r.parameter.mutable_grad() = Tensor();
+        continue;
+      }
+      auto gradient = torch::randn_like(p) * .1;
+      if (i == 0) gradient.zero_();
+      p.mutable_grad() = gradient;
+      r.parameter.mutable_grad() = gradient.clone();
+    }
+    optimizer->step();
+    MemoryStateStore store(participant.describe_state());
+    participant.save_state(store);
+    for (std::size_t i = 0; i < parameters.size(); ++i) {
+      auto& r = reference[i];
+      r.update(options[i < 35 ? 0 : 1]);
+      ASSERT_TRUE(torch::equal(parameters[i], r.parameter))
+          << "parameter " << i << " step " << iteration;
+      EXPECT_EQ(parameters[i]._version() - versions[i], r.step);
+      std::ostringstream suffix;
+      suffix << std::setfill('0') << std::setw(10) << i;
+      for (const auto& [prefix, expected] :
+           std::vector<std::pair<std::string, Tensor>>{
+               {"exp_avg.", r.first}, {"exp_avg_sq.", r.second}}) {
+        const auto bytes =
+            store.read_blob(prefix + suffix.str(), expected.nbytes());
+        ASSERT_EQ(bytes.size(), expected.nbytes());
+        const auto cpu = expected.cpu().contiguous();
+        EXPECT_EQ(std::memcmp(bytes.data(), cpu.const_data_ptr(), bytes.size()),
+                  0)
+            << prefix << i;
+      }
+    }
+    EXPECT_EQ(optimizer->completed_steps(),
+              static_cast<std::uint64_t>(iteration));
+  }
+}
+
+TEST(LambOptimizerAdapterCudaTest, DependentStoragePreservesSequentialUpdates) {
+  if (!torch::cuda::is_available()) GTEST_SKIP() << "GPU unavailable";
+  const auto device = torch::Device(torch::kCUDA, 0);
+  for (int kind = 0; kind < 3; ++kind) {
+    auto base = make_parameter({12}, torch::kFloat32, device);
+    auto copy = base.detach().clone();
+    std::vector<Tensor> actual;
+    std::vector<TensorLambReference> expected;
+    for (int i = 0; i < 2; ++i) {
+      auto p = kind == 0
+                   ? base.narrow(0, i * 4, 8).detach()
+                   : make_parameter({2, 3}, torch::kFloat32, device).detach();
+      auto q = kind == 0 ? copy.narrow(0, i * 4, 8).detach() : p.clone();
+      actual.push_back(p.set_requires_grad(true));
+      expected.emplace_back(q.set_requires_grad(true));
+    }
+    LambAdapterOptions options{.learning_rate = .009, .weight_decay = .03};
+    LambParameterGroup group{.group_id = "all",
+                             .parameters = {{"a", actual[0]}, {"b", actual[1]}},
+                             .options = options};
+    LambOptimizerAdapter optimizer("optimizer.lamb.dependent", {group});
+    for (int step = 0; step < 6; ++step) {
+      for (int i = 0; i < 2; ++i) {
+        auto gradient = torch::randn_like(actual[i]);
+        actual[i].mutable_grad() = gradient;
+        expected[i].parameter.mutable_grad() = gradient.clone();
+      }
+      if (kind == 1) {
+        actual[1].mutable_grad() = actual[0].detach();
+        expected[1].parameter.mutable_grad() = expected[0].parameter.detach();
+      }
+      if (kind == 2) {
+        actual[0].mutable_grad() =
+            torch::ones({3, 2}, actual[0].options()).transpose(0, 1);
+        expected[0].parameter.mutable_grad() = actual[0].grad().clone();
+      }
+      ASSERT_FALSE(lamb_batch::CanBatchLambNorms(actual));
+      optimizer.step();
+      for (auto& r : expected) r.update(options);
+      for (int i = 0; i < 2; ++i)
+        EXPECT_TRUE(torch::equal(actual[i], expected[i].parameter))
+            << kind << "/" << step;
+    }
+  }
+}
+
+TEST(LambOptimizerAdapterCudaTest,
+     BatchedClosureValidatesAllGradientsBeforeMutation) {
+  if (!torch::cuda::is_available()) GTEST_SKIP() << "GPU unavailable";
+  auto a = make_parameter({8}, torch::kFloat32, torch::Device(torch::kCUDA, 0));
+  auto b = make_parameter({8}, torch::kFloat32, torch::Device(torch::kCUDA, 0));
+  auto optimizer = std::make_shared<LambOptimizerAdapter>(
+      "optimizer.lamb.closure",
+      std::vector<LambParameterGroup>{
+          {.group_id = "all", .parameters = {{"a", a}, {"b", b}}}});
+  const auto loss = optimizer->step([&] {
+    auto value = a.square().sum() + b.square().sum();
+    value.backward();
+    return value;
+  });
+  EXPECT_TRUE(loss.defined());
+  EXPECT_EQ(optimizer->completed_steps(), 1U);
+  const auto before_a = a.detach().clone(), before_b = b.detach().clone();
+  LambOptimizerCheckpointParticipant participant(optimizer);
+  MemoryStateStore before(participant.describe_state());
+  participant.save_state(before);
+  EXPECT_THROW(optimizer->step([&] {
+    a.mutable_grad() = torch::ones_like(a);
+    b.mutable_grad() = torch::ones({9}, b.options());
+    return Tensor();
+  }),
+               jyppx::liuding::InvalidArgument);
+  EXPECT_TRUE(torch::equal(a, before_a));
+  EXPECT_TRUE(torch::equal(b, before_b));
+  EXPECT_EQ(optimizer->completed_steps(), 1U);
+  MemoryStateStore after(participant.describe_state());
+  participant.save_state(after);
+  for (const auto& field : before.manifest().fields) {
+    const auto x =
+        before.read_blob(field.name, std::numeric_limits<std::uint64_t>::max());
+    const auto y =
+        after.read_blob(field.name, std::numeric_limits<std::uint64_t>::max());
+    ASSERT_EQ(x.size(), y.size());
+    EXPECT_TRUE(std::equal(x.begin(), x.end(), y.begin()));
   }
 }
 
