@@ -44,6 +44,7 @@
 #include <map>
 #include <stdexcept>
 #include <utility>
+#include <vector>
 #if defined(USE_ROCM) && TORCH_VERSION_MAJOR == 2 && TORCH_VERSION_MINOR == 14
 #include <c10/hip/HIPGuard.h>
 #include <c10/hip/HIPStream.h>
@@ -85,6 +86,7 @@ class MuSgdMemoryState final : public jyppx::liuding::StateReader,
 }  // namespace
 int main() try {
   namespace tasks = jyppx::liuding::vision::tasks;
+  std::vector<std::filesystem::path> temporary_exports;
   jyppx::liuding::initialize_runtime();
 #ifdef VISION_CONSUMER_MODELS
   {
@@ -543,6 +545,7 @@ int main() try {
       ("bundle-" +
        std::to_string(
            std::chrono::steady_clock::now().time_since_epoch().count()));
+  temporary_exports.push_back(directory);
   tasks::VisionExportOptions profile;
   profile.fuse = true;
   static_cast<void>(tasks::export_vision(binding, recipe, directory, profile));
@@ -556,6 +559,7 @@ int main() try {
   file.read(reinterpret_cast<char*>(bytes.data()),
             static_cast<std::streamsize>(bytes.size()));
   if (!file) throw std::runtime_error("installed export model read failed");
+  file.close();
   jyppx::liuding::onnx_runtime::TypedSession session(
       bytes, {.hex = jyppx::liuding::sha256_hex(bytes)});
   torch::NoGradGuard guard;
@@ -604,6 +608,7 @@ int main() try {
         ("rcnn-bundle-" +
          std::to_string(
              std::chrono::steady_clock::now().time_since_epoch().count()));
+    temporary_exports.push_back(directory);
     tasks::VisionExportOptions rcnn_profile;
     rcnn_profile.rcnn_proposals = 16;
     static_cast<void>(tasks::export_vision(rcnn_binding, rcnn_recipe, directory,
@@ -618,6 +623,7 @@ int main() try {
     file.read(reinterpret_cast<char*>(bytes.data()),
               static_cast<std::streamsize>(bytes.size()));
     if (!file) throw std::runtime_error("installed RCNN export read failed");
+    file.close();
     jyppx::liuding::onnx_runtime::TypedSession session(
         bytes, {.hex = jyppx::liuding::sha256_hex(bytes)});
     torch::NoGradGuard no_grad;
@@ -666,6 +672,15 @@ int main() try {
               << maximum << '\n';
   }
 #endif
+  // Successful probes need no retained export payload. Failed probes exit
+  // through the handler below and keep their bundles for diagnosis.
+  for (const auto& directory : temporary_exports) {
+    if (directory.parent_path() != std::filesystem::current_path())
+      throw std::runtime_error("installed export cleanup path mismatch");
+    std::filesystem::remove_all(directory);
+    if (std::filesystem::exists(directory))
+      throw std::runtime_error("installed export cleanup left a bundle");
+  }
   std::cout
       << "installed vision headers/catalog/recipe/preview metadata passed: "
       << catalog.size() << '\n';
