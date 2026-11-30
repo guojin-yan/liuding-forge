@@ -7,6 +7,7 @@
 #include "batch_transfer.hpp"
 #include "evaluation_diagnostics.hpp"
 #include "history.hpp"
+#include "ordered_content_hashes.hpp"
 #include "rtdetr_validation.hpp"
 #include "run_ledger.hpp"
 #include "yolo_validation.hpp"
@@ -134,40 +135,55 @@ struct Sources {
   std::vector<std::int64_t> identities;
   std::filesystem::path train_root, val_root;
 };
+std::string ContentFileDigest(const std::filesystem::path& path,
+                              std::stop_token stop) {
+  const auto size = std::filesystem::file_size(path);
+  if (size > (1ULL << 30U))
+    throw ResourceExhausted("Vision image hash exceeds 1 GiB per source");
+  std::ifstream input(path, std::ios::binary);
+  if (!input) throw IoError("Cannot hash vision image");
+  Sha256 digest;
+  std::array<std::byte, 65536> chunk;
+  std::uint64_t read = 0;
+  while (input) {
+    if (stop.stop_requested())
+      throw Cancelled("Vision content indexing cancelled");
+    input.read(reinterpret_cast<char*>(chunk.data()), chunk.size());
+    const auto count = static_cast<std::size_t>(input.gcount());
+    digest.update(std::span(chunk).first(count));
+    read += count;
+  }
+  if (!input.eof() || read != size)
+    throw IoError("Vision image changed while hashing");
+  return sha256_digest_hex(digest.finish());
+}
 std::string ContentIdentity(const image::ImageDataset& dataset,
                             const std::filesystem::path& root,
                             std::string metadata, std::set<std::string>& seen,
-                            bool validation, std::stop_token stop) {
+                            bool validation, std::stop_token stop,
+                            std::size_t workers) {
   Sha256 identity;
   identity.update(std::as_bytes(std::span(metadata)));
-  std::array<std::byte, 65536> chunk;
-  for (const auto& record : dataset.index().records()) {
-    const auto path = root / std::filesystem::u8path(record.path);
-    const auto size = std::filesystem::file_size(path);
-    if (size > (1ULL << 30U))
-      throw ResourceExhausted("Vision image hash exceeds 1 GiB per source");
-    std::ifstream input(path, std::ios::binary);
-    if (!input) throw IoError("Cannot hash vision image");
-    Sha256 digest;
-    std::uint64_t read = 0;
-    while (input) {
-      if (stop.stop_requested())
-        throw Cancelled("Vision content indexing cancelled");
-      input.read(reinterpret_cast<char*>(chunk.data()), chunk.size());
-      const auto count = static_cast<std::size_t>(input.gcount());
-      digest.update(std::span(chunk).first(count));
-      read += count;
-    }
-    if (!input.eof() || read != size)
-      throw IoError("Vision image changed while hashing");
-    const auto hex = sha256_digest_hex(digest.finish());
+  const auto& records = dataset.index().records();
+  const auto compute = [&](std::size_t i) {
+    return ContentFileDigest(root / std::filesystem::u8path(records[i].path),
+                             stop);
+  };
+  const auto consume = [&](std::size_t i, const std::string& hex) {
     if (validation && seen.contains(hex))
       throw InvalidArgument(
           "Training and validation splits share identical image content");
     if (!validation) seen.insert(hex);
+    const auto& record = records[i];
     const auto item = std::to_string(record.path.size()) + ":" + record.path +
                       ":" + hex + "\n";
     identity.update(std::as_bytes(std::span(item)));
+  };
+  if (workers < 2 || records.size() < 64) {
+    for (std::size_t i = 0; i < records.size(); ++i) consume(i, compute(i));
+  } else {
+    detail::OrderedContentHashes hashes((std::min)(workers, std::size_t{4}));
+    hashes.Run(records.size(), compute, consume);
   }
   return sha256_digest_hex(identity.finish());
 }
@@ -358,10 +374,10 @@ Sources Read(RecipeSpec& r, std::stop_token stop,
     std::set<std::string> seen;
     phase("data.content_hash.started");
     s.train_id =
-        ContentIdentity(*s.train, s.train_root, s.train_id, seen, false, stop);
+        ContentIdentity(*s.train, s.train_root, s.train_id, seen, false, stop, r.workers);
     if (s.val)
       s.val_id =
-          ContentIdentity(*s.val, s.val_root, s.val_id, seen, true, stop);
+          ContentIdentity(*s.val, s.val_root, s.val_id, seen, true, stop, r.workers);
     phase("data.content_hash.finished");
   }
   phase("data.read.finished");
