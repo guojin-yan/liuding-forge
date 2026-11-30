@@ -3,6 +3,7 @@
 // Project alias: JYPPX Training Framework
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
+#include "segmentation_loss.hpp"
 #include "training/class_weights.hpp"
 #include "yolo26_obb.hpp"
 #include "yolo_detection_detail.hpp"
@@ -45,12 +46,19 @@ std::vector<Tensor> Outputs(const c10::IValue& value) {
 TaskTargets Targets(const c10::IValue& value) {
   if (value.isTensor()) return {.boxes = value.toTensor()};
   auto tensors = Outputs(value);
-  if (tensors.size() != 4)
+  if (tensors.size() != 4 && tensors.size() != 5)
     throw InvalidArgument(
         "Rich targets require boxes/masks/keypoints/oriented_boxes tuple");
-  return {tensors[0], tensors[1], tensors[2], tensors[3]};
+  return {tensors[0], tensors[1], tensors[2], tensors[3],
+          tensors.size() == 5 ? tensors[4] : Tensor{}};
 }
 void Validate(const YoloTaskOptions& o) {
+  if ((o.segmentation_loss != SegmentationLossProfile::score_weighted &&
+       o.segmentation_loss !=
+           SegmentationLossProfile::positive_area_bce_dice) ||
+      (o.segmentation_loss == SegmentationLossProfile::positive_area_bce_dice &&
+       (!o.generation26 || o.task != TaskKind::instance_segment)))
+    throw InvalidArgument("Inapplicable segmentation loss profile");
   detail::check_class_weights(o.detection.class_weights,
                               o.detection.num_classes);
   if (o.task == TaskKind::classify)
@@ -349,8 +357,10 @@ TaskLoss Branch(const Tensor& raw, const Tensor& proto, const Tensor& semantic,
     }
   } else {
     if (share_assignment) {
-      auto evaluation =
-          detail::evaluate_yolo_detection(head, t.boxes, size, o.detection);
+      auto evaluation = detail::evaluate_yolo_detection(
+          head, t.boxes, size, o.detection,
+          o.segmentation_loss ==
+              SegmentationLossProfile::positive_area_bce_dice);
       result.components = {{"box", evaluation.loss.box},
                            {"classification", evaluation.loss.classification},
                            {"distribution", evaluation.loss.distribution}};
@@ -363,9 +373,21 @@ TaskLoss Branch(const Tensor& raw, const Tensor& proto, const Tensor& semantic,
       assigned = assign_yolo_targets(prediction, t.boxes, o.detection);
     }
   }
-  auto positive = assigned.foreground.nonzero();
-  const auto norm = assigned.scores.sum().clamp_min(1.);
-  if (o.task == TaskKind::instance_segment) {
+  const bool area_segmentation =
+      o.segmentation_loss == SegmentationLossProfile::positive_area_bce_dice;
+  auto positive = area_segmentation ? Tensor{} : assigned.foreground.nonzero();
+  const auto norm =
+      area_segmentation ? Tensor{} : assigned.scores.sum().clamp_min(1.);
+  if (o.task == TaskKind::instance_segment &&
+      o.segmentation_loss == SegmentationLossProfile::positive_area_bce_dice) {
+    const auto losses = detail::positive_area_segmentation_loss(
+        raw, proto, semantic, t, assigned, size, o, detached_proto);
+    result.components["mask"] = losses[0];
+    result.components["semantic"] = losses[1];
+    // The caller reduces this objective's component vector after branch
+    // weighting; no scalar reduction is needed here.
+    return result;
+  } else if (o.task == TaskKind::instance_segment) {
     if (!proto.defined() || proto.dim() != 4 || proto.size(0) != raw.size(0) ||
         proto.size(1) != o.mask_channels || proto.device() != raw.device() ||
         !t.masks.defined() || t.masks.dim() != 3 ||
@@ -549,6 +571,20 @@ TaskLoss yolo_task_loss(std::span<const Tensor> outputs,
   }
   auto result =
       Branch(outputs[0], proto, semantic, targets, size, o, pose_flow, false);
+  // Preserve the explicit objective's component reduction, including the
+  // per-component batch scaling before mixing the two branches.
+  const bool reference_segmentation =
+      o.segmentation_loss == SegmentationLossProfile::positive_area_bce_dice;
+  const auto terms = [&](const TaskLoss& loss) {
+    return torch::stack(
+               {loss.components.at("box") * o.detection.box_gain,
+                loss.components.at("mask") * o.detection.box_gain,
+                loss.components.at("classification") * o.detection.class_gain,
+                loss.components.at("distribution") * o.detection.dfl_gain,
+                loss.components.at("semantic") * o.detection.box_gain}) *
+           outputs[0].size(0);
+  };
+  if (reference_segmentation) result.total = terms(result).sum();
   if (o.end_to_end) {
     auto single = o;
     single.detection.assignment_topk = o.generation26 ? o.one_to_one_topk : 1;
@@ -566,11 +602,18 @@ TaskLoss yolo_task_loss(std::span<const Tensor> outputs,
                   o.one_to_many_final
             : o.one_to_many_initial +
                   (o.one_to_many_final - o.one_to_many_initial) * fraction;
-    result.total =
-        o.fixed_branch_gains
-            ? result.total * o.fixed_many_gain + one.total * o.fixed_one_gain
-            : result.total * weight +
-                  one.total * (o.generation26 ? 1. - weight : 1.);
+    if (reference_segmentation)
+      result.total = (o.fixed_branch_gains
+                          ? terms(result) * o.fixed_many_gain +
+                                terms(one) * o.fixed_one_gain
+                          : terms(result) * weight + terms(one) * (1. - weight))
+                         .sum();
+    else
+      result.total =
+          o.fixed_branch_gains
+              ? result.total * o.fixed_many_gain + one.total * o.fixed_one_gain
+              : result.total * weight +
+                    one.total * (o.generation26 ? 1. - weight : 1.);
     auto components = result.components;
     result.components.clear();
     for (auto& [name, value] : components)

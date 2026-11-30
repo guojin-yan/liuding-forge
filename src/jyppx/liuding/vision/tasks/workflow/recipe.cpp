@@ -215,6 +215,7 @@ RecipeSpec parse_recipe(std::string_view text,
   Keys(j, {"schema_version",
            "model",
            "yolo26_loss",
+           "segmentation_loss",
            "yolo26_warmup",
            "extension",
            "dataset",
@@ -272,6 +273,16 @@ RecipeSpec parse_recipe(std::string_view text,
            "horizontal_keypoint_permutations",
            "vertical_keypoint_permutations"});
   RecipeSpec r;
+  if (j.contains("segmentation_loss")) {
+    if (!j["segmentation_loss"].is_string())
+      throw InvalidArgument(
+          "segmentation_loss must name an explicit objective");
+    const auto name = j["segmentation_loss"].get<std::string>();
+    if (name == "positive-area-bce-dice")
+      r.segmentation_loss = SegmentationLossProfile::positive_area_bce_dice;
+    else if (name != "score-weighted")
+      throw InvalidArgument("Unknown segmentation loss profile");
+  }
   if (j.contains("jpeg_backend")) {
     if (!j["jpeg_backend"].is_string())
       throw InvalidArgument("jpeg_backend must be stb or libjpeg-turbo");
@@ -862,6 +873,14 @@ RecipeSpec parse_recipe(std::string_view text,
   return r;
 }
 void check_recipe(const RecipeSpec& r) {
+  if ((r.segmentation_loss != SegmentationLossProfile::score_weighted &&
+       r.segmentation_loss !=
+           SegmentationLossProfile::positive_area_bce_dice) ||
+      (r.segmentation_loss == SegmentationLossProfile::positive_area_bce_dice &&
+       (r.schema_version < 2 || !r.model.architecture.starts_with("yolo26") ||
+        r.model.task != TaskKind::instance_segment)))
+    throw InvalidArgument(
+        "Positive-area segmentation requires a YOLO26 segment schema2 recipe");
   if (r.yolo_detection_validation &&
       (r.rtdetr_inference_validation ||
        !r.model.architecture.starts_with("yolo26") ||
@@ -1472,6 +1491,8 @@ std::string recipe_json(const RecipeSpec& r) {
         r.model.rtdetr_max_encoder_elements;
   if (r.model.scale_yolo_attention_queries)
     j["model"]["scale_yolo_attention_queries"] = true;
+  if (r.segmentation_loss == SegmentationLossProfile::positive_area_bce_dice)
+    j["segmentation_loss"] = "positive-area-bce-dice";
   if (r.yolo26_loss) {
     const auto& loss = *r.yolo26_loss;
     j["yolo26_loss"] = {{"box_gain", loss.box_gain},

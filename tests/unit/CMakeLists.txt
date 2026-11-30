@@ -1094,6 +1094,7 @@ if(TARGET jyppx::liuding::vision_tasks AND TARGET jyppx::liuding::models_yolo
         vision/test_ema.cpp
         vision/test_yolo_numerics.cpp vision/test_segmentation_assignment.cpp
         vision/test_task_indices.cpp
+        vision/test_segmentation_profile.cpp
         vision/test_musgd.cpp)
     jyppx_add_gtest(jyppx_test_musgd_capture
         LINK_TARGET jyppx::liuding::vision_tasks

@@ -15,6 +15,10 @@ namespace jyppx::liuding::vision::tasks {
  * RLE uses canonical COCO column-major runs. Missing required task geometry is
  * rejected. OBB targets must describe rectangles, rather than arbitrary quads.
  * No file I/O, global RNG, source mutation or alternate annotation store.
+ * The positive-area segmentation profile also produces int64 semantic class
+ * maps (-1 background); later retained object rows win overlapping pixels.
+ * This canonical rasterization does not promise upstream data augmentation or
+ * mask-ratio equivalence.
  */
 TaskTargets project_task_targets(const data::image::ImageBatch& batch,
                                  const YoloTaskOptions& task,

@@ -89,6 +89,7 @@ endif()
 if(JYPPX_LIUDING_BUILD_VISION_TASKS)
     add_library(jyppx_liuding_vision_tasks STATIC
         src/jyppx/liuding/vision/tasks/task.cpp
+        src/jyppx/liuding/vision/tasks/segmentation_loss.cpp
         src/jyppx/liuding/vision/tasks/task_identity.cpp
         src/jyppx/liuding/vision/tasks/extended.cpp
         src/jyppx/liuding/vision/tasks/advanced_metrics.cpp

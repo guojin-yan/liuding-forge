@@ -123,6 +123,7 @@ void bind_yolo(const RecipeSpec& r, TaskBinding& b,
       b.yolo.detection.strides = d.strides;
       b.yolo.end_to_end = d.end_to_end;
       b.yolo.generation26 = o.family == y::Family::yolo26;
+      b.yolo.segmentation_loss = r.segmentation_loss;
       if (b.yolo.generation26 && b.yolo.end_to_end) {
         b.yolo.one_to_many_initial = .8;
         b.yolo.detection.assignment_minimum_side =

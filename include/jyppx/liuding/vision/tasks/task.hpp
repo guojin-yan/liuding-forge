@@ -34,12 +34,21 @@ std::string_view task_name(TaskKind task);
 TaskKind parse_task(std::string_view name);
 /** @brief Tasks whose output is a dense field, rather than object rows. */
 bool is_dense_task(TaskKind task) noexcept;
+/** @brief Explicit segmentation objective; never inferred from weights. */
+enum class SegmentationLossProfile {
+  score_weighted = 0,  ///< Score weighting and pixel-count crop normalization.
+  positive_area_bce_dice =
+      1  ///< YOLO26 positive/box-area mask mean and BCE+Dice.
+};
 /** @brief Rich targets retain one common box-row/object order. */
 struct TaskTargets {
   Tensor boxes;  ///< Floating [T,6] batch/class/xyxy canvas pixels.
   Tensor masks;  ///< Optional [T,H,W] bool or floating binary instance masks.
   Tensor keypoints;  ///< Optional [T,K,3] xy/COCO visibility, canvas pixels.
   Tensor oriented_boxes;  ///< Optional [T,5] cx/cy/w/h/angle in radians.
+  Tensor
+      semantic_labels;  ///< Reference segmentation: int64 [B,H,W], -1 for
+                        ///< background, otherwise class ID; same grid as masks.
 };
 /** @brief Frozen raw-layout, criterion and dual-branch schedule. */
 struct YoloTaskOptions {
@@ -67,6 +76,12 @@ struct YoloTaskOptions {
   std::int64_t one_to_one_topk = 7;  ///< Generation26 secondary assignment.
   bool fixed_branch_gains = false;   ///< Generation26 fixed independent gains.
   double fixed_many_gain = 1., fixed_one_gain = 1.;
+  SegmentationLossProfile segmentation_loss =
+      SegmentationLossProfile::score_weighted;
+  ///< positive_area_bce_dice requires YOLO26 instance segmentation and explicit
+  ///< semantic_labels. It uses box_gain for both mask and semantic terms,
+  ///< bilinearly resizes prototypes to the mask grid, and limits each expanded
+  ///< intermediate to max_mask_elements (not total allocator memory).
 };
 /** @brief Scalar differentiable loss and unscaled named observations. */
 struct TaskLoss {
@@ -94,9 +109,10 @@ Tensor classification_loss(const Tensor& logits, const Tensor& targets,
                            double label_smoothing = 0,
                            const Tensor& class_weights = {});
 /** @brief Binds fixed tuple outputs and a tensor/TaskTargets tuple to Trainer.
- * Target tuple order is boxes,masks,keypoints,oriented_boxes; absent auxiliary
- * targets are empty tensors. Trainer retains exclusive backward/update
- * ownership.
+ * Target tuple order is boxes,masks,keypoints,oriented_boxes, with an optional
+ * fifth semantic_labels tensor for the explicit segmentation objective; absent
+ * auxiliary targets are empty tensors. Trainer retains exclusive
+ * backward/update ownership.
  */
 training::StepFunction make_yolo_task_step(const YoloTaskOptions& options = {},
                                            PoseLogProbability pose_flow = {});

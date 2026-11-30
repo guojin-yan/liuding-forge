@@ -95,6 +95,10 @@ struct RecipeSpec {
   std::uint32_t schema_version = 1;
   ModelSpec model;
   std::optional<Yolo26LossRecipe> yolo26_loss;
+  SegmentationLossProfile segmentation_loss =
+      SegmentationLossProfile::score_weighted;
+  ///< Schema2 YOLO26 segment opt-in; nondefault objective binds resume
+  ///< identity.
   Yolo26WarmupRecipe yolo26_warmup;
   std::vector<std::int64_t> rtdetr_training_sizes;
   ///< Explicit square model-input sizes, sampled with replacement per batch.

@@ -65,6 +65,10 @@ YOLO26 检测配方可用 `yolo26_loss` 显式指定 `box_gain`、`class_gain`�
 
 `yolo26_loss.candidate_side_policy` 独立选择候选边长规则。默认 `minimum-second-stride` 将所有小于第二级 stride 的候选边扩展至该值；`first-stride-threshold` 只扩展小于首级 stride 的边，扩展目标同为第二级 stride。前者对应保留的 v8.4.177 TAL 参考，后者对应较早的 `cb13d5f9cfbd6f299da3620c625f81d721dc2849` 完整训练参考。两者均绕中心扩展且不改变回归框。非默认选择绑定恢复身份，不能跨规则精确续训；训练对比须明确各自采用的参考与规则，损失系数、固定分支权重或权重文件名不会隐式选择它。
 
+YOLO26 实例分割在 schema2 配方中可显式选择 `segmentation_loss:"positive-area-bce-dice"`：实例项按正样本数及连续归一化框面积求均值，必要时将 prototype 以 bilinear、`align_corners=false` 调整到实例掩码尺寸；semantic 项采用等权 BCE 与按图、按类求均值的 sigmoid Dice（平滑量 1），两项均使用检测的 `box_gain`。双分支按分项先乘 batch 数，再加权和归约；one-to-one 分支的 prototype 与 semantic 输出停止梯度。该目标对应固定 v8.4.177 分割损失数学，不代表完整官方数据处理、增强、AMP 或任务精度资格。
+
+直接调用时，`TaskTargets::masks` 是 `[T,H,W]` 二值实例掩码，`semantic_labels` 是同网格的 int64 `[B,H,W]` 类别图，以 `-1` 表示背景。semantic 类别图显式决定重叠像素的单一监督类别。原生 canonical 投影按保留对象行依次覆盖，后行覆盖前行；其像素中心栅格化及原数据合同独立于上游 mask-ratio 和轮廓处理。每个展开的中间张量受 `max_mask_elements` 限制，该值不是整个进程或 allocator 的峰值上限。默认 `score-weighted` 保留原目标及配方身份；显式切换目标需以权重初始化开始新训练。
+
 `optimizer.weight_decay_overrides` 可显式覆盖指定参数或模块子树的权重衰减，例如 `[{"prefix":"model.enc_norm.weight","weight_decay":0.0001}]`。最长的点分隔前缀匹配生效，覆盖值为 batch 缩放后的绝对值，每条规则必须匹配至少一个可训练参数。规则参与配方和检查点身份；空规则列表沿用既有分组。
 
 `selection_metric` 与调参 `objective` 使用同一份任务指标约束，指标名称带 `validation.` 前缀，并要求开启 `full_validation_metrics`；`validation.loss` 适用于全部任务。

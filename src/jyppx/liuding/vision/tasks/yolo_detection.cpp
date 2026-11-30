@@ -176,12 +176,16 @@ void ValidateTargets(const Tensor& targets, const Tensor& raw,
 YoloAssignment Assign(const YoloDecodedPrediction& prediction,
                       const Tensor& targets,
                       const YoloDetectionOptions& options,
-                      [[maybe_unused]] bool validated_targets = false) {
+                      [[maybe_unused]] bool validated_targets = false,
+                      bool contiguous_scores = false) {
   const torch::NoGradGuard no_grad;
   const auto batch = prediction.boxes.size(0),
              anchors = prediction.boxes.size(1);
   auto boxes = torch::zeros_like(prediction.boxes);
-  auto scores = torch::zeros_like(prediction.class_scores);
+  auto scores = contiguous_scores
+                    ? torch::zeros(prediction.class_scores.sizes(),
+                                   prediction.class_scores.options())
+                    : torch::zeros_like(prediction.class_scores);
   auto foreground = torch::zeros(
       {batch, anchors}, prediction.boxes.options().dtype(torch::kBool));
   auto target_indices = torch::full(
@@ -385,15 +389,15 @@ YoloDecodedPrediction decode_yolo_detection(
 
 detail::YoloDetectionEvaluation detail::evaluate_yolo_detection(
     const Tensor& raw, const Tensor& targets,
-    std::array<std::int64_t, 2> image_size,
-    const YoloDetectionOptions& options) {
+    std::array<std::int64_t, 2> image_size, const YoloDetectionOptions& options,
+    bool contiguous_scores) {
   ValidateRaw(raw, image_size, options);
   // Share one cast across all criterion branches. Casting each branch back
   // to FP16 separately rounds its adjoint before the branches accumulate.
   const auto fp32 = raw.to(torch::kFloat32);
   auto prediction = decode_yolo_detection(fp32, image_size, options);
   ValidateTargets(targets, raw, image_size, options);
-  auto assigned = Assign(prediction, targets, options, true);
+  auto assigned = Assign(prediction, targets, options, true, contiguous_scores);
   auto values = fp32.transpose(1, 2);
   const auto denominator = assigned.scores.sum().clamp_min(1.0);
   auto classification =

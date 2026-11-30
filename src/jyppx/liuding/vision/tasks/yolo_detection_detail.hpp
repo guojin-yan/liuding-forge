@@ -17,8 +17,8 @@ struct YoloDetectionEvaluation {
 
 YoloDetectionEvaluation evaluate_yolo_detection(
     const Tensor& raw, const Tensor& targets,
-    std::array<std::int64_t, 2> image_size,
-    const YoloDetectionOptions& options);
+    std::array<std::int64_t, 2> image_size, const YoloDetectionOptions& options,
+    bool contiguous_scores = false);
 }  // namespace jyppx::liuding::vision::tasks::detail
 
 #endif  // JYPPX_LIUDING_VISION_TASKS_YOLO_DETECTION_DETAIL_HPP

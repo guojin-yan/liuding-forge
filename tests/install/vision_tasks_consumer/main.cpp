@@ -194,7 +194,8 @@ int main() try {
     return std::pair{loss.total.detach().cpu(), raw.grad().cpu()};
   };
   const auto cpu_yolo_loss = check_yolo_loss(torch::Device(torch::kCPU));
-  const auto check_segmentation_loss = [](torch::Device device) {
+  const auto check_segmentation_loss = [](torch::Device device,
+                                          bool positive_area = false) {
     tasks::YoloTaskOptions options;
     options.task = tasks::TaskKind::instance_segment;
     options.generation26 = options.end_to_end = true;
@@ -202,6 +203,9 @@ int main() try {
     options.mask_channels = 2;
     options.detection.num_classes = 2;
     options.detection.reg_max = 1;
+    if (positive_area)
+      options.segmentation_loss =
+          tasks::SegmentationLossProfile::positive_area_bce_dice;
     auto values = torch::linspace(-1., 2., 8 * 21).view({1, 8, 21});
     values.slice(1, 0, 4).fill_(2);
     std::array<torch::Tensor, 4> raw{
@@ -218,6 +222,10 @@ int main() try {
                      .view({1, 6})
                      .to(device),
         .masks = torch::ones({1, 8, 8}, torch::TensorOptions().device(device))};
+    if (positive_area)
+      target.semantic_labels = torch::ones(
+          {1, 8, 8},
+          torch::TensorOptions().device(device).dtype(torch::kInt64));
     const auto loss = tasks::yolo_task_loss(raw, target, {32, 32}, options);
     loss.total.backward();
     std::vector<torch::Tensor> result{loss.total.detach().cpu()};
@@ -232,6 +240,8 @@ int main() try {
   };
   const auto cpu_segmentation =
       check_segmentation_loss(torch::Device(torch::kCPU));
+  const auto cpu_area_segmentation =
+      check_segmentation_loss(torch::Device(torch::kCPU), true);
   const auto check_pose_loss = [](torch::Device device) {
     tasks::YoloTaskOptions options;
     options.task = tasks::TaskKind::pose;
@@ -323,10 +333,17 @@ int main() try {
       throw std::runtime_error("installed native YOLO loss/gradient mismatch");
     const auto gpu_segmentation =
         check_segmentation_loss(torch::Device(torch::kCUDA, 0));
+    const auto gpu_area_segmentation =
+        check_segmentation_loss(torch::Device(torch::kCUDA, 0), true);
     for (std::size_t i = 0; i < cpu_segmentation.size(); ++i)
       if (!torch::allclose(cpu_segmentation[i], gpu_segmentation[i], 2e-4,
                            2e-5))
         throw std::runtime_error("installed segmentation CPU/GPU mismatch");
+    for (std::size_t i = 0; i < cpu_area_segmentation.size(); ++i)
+      if (!torch::allclose(cpu_area_segmentation[i], gpu_area_segmentation[i],
+                           2e-4, 2e-5))
+        throw std::runtime_error(
+            "installed positive-area segmentation CPU/GPU mismatch");
     const auto gpu_pose = check_pose_loss(torch::Device(torch::kCUDA, 0));
     for (std::size_t i = 0; i < cpu_pose.size(); ++i)
       if (!torch::allclose(cpu_pose[i], gpu_pose[i], 2e-4, 2e-5))

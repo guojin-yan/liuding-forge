@@ -142,6 +142,21 @@ TaskTargets project_task_targets(const ImageBatch& batch,
   if (row != rows)
     throw InvalidArgument("Rich target projection lost object row identity");
   const auto device = batch.images.device();
+  if (task.segmentation_loss ==
+      SegmentationLossProfile::positive_area_bce_dice) {
+    const I count = static_cast<I>(batch.items.size());
+    if (!masks.defined() || h < 1 || w < 1 ||
+        count > task.max_mask_elements / h / w)
+      throw ResourceExhausted(
+          "Semantic class-map projection element bound exceeded");
+    auto labels = torch::full({count, h, w}, -1, host.dtype(torch::kInt64));
+    const auto boxes = result.boxes.to(torch::kCPU).contiguous();
+    for (I i = 0; i < rows; ++i) {
+      const I image = boxes[i][0].item<I>(), category = boxes[i][1].item<I>();
+      labels[image].masked_fill_(masks[i] > 0, category);
+    }
+    result.semantic_labels = labels.to(device);
+  }
   result.masks = masks.defined() ? masks.to(device)
                                  : torch::empty({0}, batch.images.options());
   result.keypoints = keypoints.defined()
@@ -159,6 +174,11 @@ training::TargetMapper make_task_target_mapper(
           const data::BatchEnvelope& envelope) -> std::optional<c10::IValue> {
         const auto& batch = data::image::image_batch_from_value(envelope.value);
         auto t = project_task_targets(batch, task, data_options);
+        if (task.segmentation_loss ==
+            SegmentationLossProfile::positive_area_bce_dice)
+          return c10::IValue(c10::ivalue::Tuple::create(
+              {t.boxes, t.masks, t.keypoints, t.oriented_boxes,
+               t.semantic_labels}));
         return c10::IValue(c10::ivalue::Tuple::create(
             {t.boxes, t.masks, t.keypoints, t.oriented_boxes}));
       };
