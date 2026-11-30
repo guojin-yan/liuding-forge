@@ -1093,6 +1093,7 @@ if(TARGET jyppx::liuding::vision_tasks AND TARGET jyppx::liuding::models_yolo
         vision/test_content_identity.cpp
         vision/test_ema.cpp
         vision/test_yolo_numerics.cpp vision/test_segmentation_assignment.cpp
+        vision/test_segmentation_supervision.cpp
         vision/test_task_indices.cpp
         vision/test_segmentation_profile.cpp
         vision/test_segmentation_projection.cpp

@@ -5,6 +5,7 @@
 // you may not use this file except in compliance with the License.
 #include "data/segmentation_projection.hpp"
 #include "segmentation_loss.hpp"
+#include "segmentation_supervision.hpp"
 #include "training/class_weights.hpp"
 #include "yolo26_obb.hpp"
 #include "yolo_detection_detail.hpp"
@@ -402,6 +403,8 @@ TaskLoss Branch(const Tensor& raw, const Tensor& proto, const Tensor& semantic,
         t.masks.numel() > o.max_mask_elements ||
         positive.size(0) > o.max_mask_elements / h / w)
       throw ResourceExhausted("Instance mask/prototype work bound exceeded");
+    detail::MaskRowSupervisionCache supervision(t.boxes.size(0), h, w,
+                                                t.masks.requires_grad());
     auto prototypes = detached_proto ? proto.detach() : proto;
     auto mask_loss = proto.sum() * 0;
     detail::visit_yolo_positive_indices(
@@ -414,23 +417,28 @@ TaskLoss Branch(const Tensor& raw, const Tensor& proto, const Tensor& semantic,
               torch::matmul(coefficients,
                             prototypes[b].to(torch::kFloat32).flatten(1))
                   .view({h, w});
-          auto target = torch::nn::functional::interpolate(
-                            t.masks[row]
-                                .to(torch::kFloat32)
-                                .view({1, 1, t.masks.size(1), t.masks.size(2)}),
-                            torch::nn::functional::InterpolateFuncOptions()
-                                .size(std::vector<I>{h, w})
-                                .mode(torch::kNearest))
-                            .view({h, w});
-          auto box = t.boxes[row].slice(0, 2, 6).to(torch::kFloat32);
-          auto xs = torch::arange(w, logits.options()).view({1, -1}),
-               ys = torch::arange(h, logits.options()).view({-1, 1});
-          auto inside =
-              (xs >= box[0] * w / size[1]) & (xs < box[2] * w / size[1]) &
-              (ys >= box[1] * h / size[0]) & (ys < box[3] * h / size[0]);
-          auto area = inside.sum().clamp_min(1).to(torch::kFloat32);
-          mask_loss = mask_loss + (Bce(logits, target) * inside).sum() / area *
-                                      assigned.scores[b][a].sum();
+          const auto prepared = supervision.get(row, [&] {
+            auto target =
+                torch::nn::functional::interpolate(
+                    t.masks[row]
+                        .to(torch::kFloat32)
+                        .view({1, 1, t.masks.size(1), t.masks.size(2)}),
+                    torch::nn::functional::InterpolateFuncOptions()
+                        .size(std::vector<I>{h, w})
+                        .mode(torch::kNearest))
+                    .view({h, w});
+            auto box = t.boxes[row].slice(0, 2, 6).to(torch::kFloat32);
+            auto xs = torch::arange(w, logits.options()).view({1, -1}),
+                 ys = torch::arange(h, logits.options()).view({-1, 1});
+            auto inside =
+                (xs >= box[0] * w / size[1]) & (xs < box[2] * w / size[1]) &
+                (ys >= box[1] * h / size[0]) & (ys < box[3] * h / size[0]);
+            auto area = inside.sum().clamp_min(1).to(torch::kFloat32);
+            return detail::MaskRowSupervision{target, inside, area};
+          });
+          mask_loss = mask_loss +
+                      (Bce(logits, prepared.target) * prepared.inside).sum() /
+                          prepared.area * assigned.scores[b][a].sum();
         });
     result.components["mask"] = mask_loss / norm;
     if (o.generation26 && semantic.defined() && !detached_proto) {
