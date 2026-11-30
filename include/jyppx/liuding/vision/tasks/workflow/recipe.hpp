@@ -169,9 +169,9 @@ std::string recipe_json(const RecipeSpec& recipe);
  * model. */
 void check_recipe(const RecipeSpec& recipe);
 /** @brief SHA-256 of resolved recipe and applicable training-numerics revision.
- * YOLO26 OBB binds FP32 v4; its other object tasks bind E2E FP32 v3.
+ * YOLO26 OBB binds FP32 v4; its other object tasks bind E2E FP32 v5.
  * Other modern YOLO detection,
- * segmentation, pose and OBB bind FP32 criterion v2;
+ * segmentation, pose and OBB bind FP32 criterion v3;
  * other recipes retain the canonical JSON hash. Data contents and architecture
  * revision are bound separately by the run. */
 std::string recipe_identity(const RecipeSpec& recipe);
