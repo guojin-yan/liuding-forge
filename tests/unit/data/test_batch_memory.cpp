@@ -204,6 +204,34 @@ TEST(BatchMemoryTest, RejectsInvalidPolicyAndPreflightsResourceLimits) {
       jyppx::liuding::InvalidArgument);
 }
 
+TEST(BatchMemoryTest, PreservesNestedDictionaryErrorPathsAndLimitPrecedence) {
+  c10::impl::GenericDict dictionary(c10::StringType::get(),
+                                    c10::AnyType::get());
+  dictionary.insert("targets",
+                    c10::ivalue::Tuple::create(
+                        {torch::ones({1}, torch::kFloat32), torch::Tensor{}}));
+  const auto value = c10::ivalue::Tuple::create({c10::IValue(dictionary)});
+  jyppx::liuding::data::BatchMemoryOptions limits;
+  limits.max_value_nodes = 5;
+  try {
+    static_cast<void>(
+        jyppx::liuding::data::inspect_batch_memory(value, limits));
+    FAIL() << "Nested node budget was ignored";
+  } catch (const jyppx::liuding::ResourceExhausted& error) {
+    EXPECT_EQ(error.details().operation, "batch[0].value[0][1]");
+    EXPECT_EQ(error.message(), "Batch memory value-node limit was exceeded");
+  }
+  limits.max_value_nodes = 6;
+  try {
+    static_cast<void>(
+        jyppx::liuding::data::inspect_batch_memory(value, limits));
+    FAIL() << "Undefined tensor was accepted";
+  } catch (const jyppx::liuding::InvalidArgument& error) {
+    EXPECT_EQ(error.details().operation, "batch[0].value[0][1]");
+    EXPECT_EQ(error.details().actual, "undefined tensor");
+  }
+}
+
 TEST(BatchMemoryTest, MapsPinningBackendFailureToFoundationDeviceError) {
   const auto tensor = torch::ones({2}, torch::kFloat32);
   const jyppx::liuding::data::BatchMemoryOptions options{.pin_memory = true};

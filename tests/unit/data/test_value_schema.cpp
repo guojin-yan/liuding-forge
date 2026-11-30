@@ -105,6 +105,45 @@ TEST(ValueSchemaTest, CanonicalDescriptorCoversIdentityVersionAndSemantics) {
             jyppx::liuding::data::batch_schema_fingerprint(changed_tag));
 }
 
+TEST(ValueSchemaTest, PreservesNestedDiagnosticNamesAndAnyBudgetPaths) {
+  using jyppx::liuding::ValueSchema;
+  const auto schema = ValueSchema::dictionary(
+      {{"targets",
+        ValueSchema::list(
+            {.name = "score", .kind = jyppx::liuding::ValueKind::integer},
+            "scores")}},
+      false, "sample");
+  c10::impl::GenericList items(c10::AnyType::get());
+  items.push_back(std::int64_t{7});
+  items.push_back("wrong type");
+  c10::impl::GenericDict value(c10::StringType::get(), c10::AnyType::get());
+  value.insert("targets", items);
+  try {
+    jyppx::liuding::validate_value(value, schema, "caller.root");
+    FAIL() << "Invalid nested value was accepted";
+  } catch (const jyppx::liuding::InvalidArgument& error) {
+    EXPECT_EQ(error.details().operation, "caller.root.targets[1] (score)");
+    EXPECT_EQ(error.details().expected, "integer");
+  }
+
+  jyppx::liuding::ValueSchemaLimits limits;
+  limits.max_runtime_nodes = 2;
+  try {
+    jyppx::liuding::validate_value(value, schema, "caller.root", limits);
+    FAIL() << "Nested node budget was ignored";
+  } catch (const jyppx::liuding::ResourceExhausted& error) {
+    EXPECT_EQ(error.details().operation,
+              "caller.root.targets[0] (score).runtime_nodes");
+  }
+  try {
+    jyppx::liuding::validate_value(value, ValueSchema::any("unused name"),
+                                   "caller.root", limits);
+    FAIL() << "Any node budget was ignored";
+  } catch (const jyppx::liuding::ResourceExhausted& error) {
+    EXPECT_EQ(error.details().operation, "caller.root.value[0].runtime_nodes");
+  }
+}
+
 TEST(ValueSchemaTest, RejectsUnboundedOrMalformedSchemaAndRuntimeTrees) {
   EXPECT_THROW(
       jyppx::liuding::data::validate_batch_schema(

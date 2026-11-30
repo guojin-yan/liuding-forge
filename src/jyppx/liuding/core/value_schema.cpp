@@ -5,6 +5,8 @@
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
 
+#include "../foundation/diagnostic_path.hpp"
+
 #include <jyppx/liuding/core/value_schema.hpp>
 #include <jyppx/liuding/foundation/error.hpp>
 
@@ -15,6 +17,8 @@
 
 namespace jyppx::liuding {
 namespace {
+
+using ::jyppx::liuding::detail::DiagnosticPath;
 
 constexpr char kComponent[] = "core.value_schema";
 constexpr std::string_view kCanonicalMagic = "JYPPX_VALUE_SCHEMA_V1";
@@ -57,11 +61,6 @@ void checked_add(std::size_t& current, std::size_t addition,
                       "more than the declared bound");
   }
   current += addition;
-}
-
-std::string display_name(const ValueSchema& schema, std::string_view path) {
-  return schema.name.empty() ? std::string(path)
-                             : std::string(path) + " (" + schema.name + ")";
 }
 
 void reject_unused_children(const ValueSchema& schema, std::string_view path) {
@@ -234,25 +233,23 @@ std::string render_shape(const Tensor& tensor) {
 }
 
 void validate_tensor(const Tensor& tensor, const TensorSchema& schema,
-                     std::string_view path) {
+                     const DiagnosticPath& path) {
   if (!tensor.defined()) {
-    throw_schema_error(std::string(path), "a defined tensor", "undefined",
+    throw_schema_error(path.str(), "a defined tensor", "undefined",
                        "Provide a defined tensor handle.");
   }
   if (schema.dtype && tensor.scalar_type() != *schema.dtype) {
-    throw_schema_error(std::string(path) + ".dtype",
-                       c10::toString(*schema.dtype),
+    throw_schema_error(path.str() + ".dtype", c10::toString(*schema.dtype),
                        c10::toString(tensor.scalar_type()),
                        "Cast the tensor to the declared scalar type.");
   }
   if (schema.device && tensor.device() != *schema.device) {
-    throw_schema_error(std::string(path) + ".device", schema.device->str(),
+    throw_schema_error(path.str() + ".device", schema.device->str(),
                        tensor.device().str(),
                        "Move the tensor to the declared device.");
   }
   if (schema.rank && tensor.dim() != *schema.rank) {
-    throw_schema_error(std::string(path) + ".rank",
-                       std::to_string(*schema.rank),
+    throw_schema_error(path.str() + ".rank", std::to_string(*schema.rank),
                        std::to_string(tensor.dim()),
                        "Reshape the tensor to the declared rank.");
   }
@@ -260,7 +257,7 @@ void validate_tensor(const Tensor& tensor, const TensorSchema& schema,
     return;
   }
   if (tensor.dim() != static_cast<std::int64_t>(schema.shape->size())) {
-    throw_schema_error(std::string(path) + ".shape",
+    throw_schema_error(path.str() + ".shape",
                        std::to_string(schema.shape->size()) + " dimensions",
                        render_shape(tensor),
                        "Match the declared tensor shape.");
@@ -269,7 +266,7 @@ void validate_tensor(const Tensor& tensor, const TensorSchema& schema,
     const auto& extent = schema.shape->at(index);
     if (extent && tensor.size(static_cast<std::int64_t>(index)) != *extent) {
       throw_schema_error(
-          std::string(path) + ".shape[" + std::to_string(index) + "]",
+          path.str() + ".shape[" + std::to_string(index) + "]",
           std::to_string(*extent),
           std::to_string(tensor.size(static_cast<std::int64_t>(index))),
           "Match the declared fixed dimension.");
@@ -283,70 +280,70 @@ struct RuntimeBudget {
   std::size_t metadata_bytes = 0;
 };
 
-void charge_runtime(RuntimeBudget& budget, std::string_view path,
+void checked_add(std::size_t& current, std::size_t addition,
+                 std::size_t maximum, const DiagnosticPath& operation) {
+  if (addition > maximum || current > maximum - addition) {
+    throw_limit_error(operation.str(), "at most " + std::to_string(maximum),
+                      "more than the declared bound");
+  }
+  current += addition;
+}
+
+void charge_runtime(RuntimeBudget& budget, const DiagnosticPath& path,
                     std::size_t depth) {
   if (depth > budget.limits.max_depth) {
-    throw_limit_error(std::string(path) + ".depth",
+    throw_limit_error(path.str() + ".depth",
                       "at most " + std::to_string(budget.limits.max_depth),
                       std::to_string(depth));
   }
   checked_add(budget.nodes, 1, budget.limits.max_runtime_nodes,
-              std::string(path) + ".runtime_nodes");
+              path.suffix(".runtime_nodes"));
 }
 
-void charge_runtime_metadata(RuntimeBudget& budget, std::string_view path,
+void charge_runtime_metadata(RuntimeBudget& budget, const DiagnosticPath& path,
                              std::size_t bytes) {
   checked_add(budget.metadata_bytes, bytes, budget.limits.max_metadata_bytes,
-              std::string(path) + ".runtime_metadata_bytes");
+              path.suffix(".runtime_metadata_bytes"));
 }
 
-void scan_any(const c10::IValue& value, std::string_view path,
+void scan_any(const c10::IValue& value, const DiagnosticPath& path,
               std::size_t depth, RuntimeBudget& budget) {
   charge_runtime(budget, path, depth);
   if (value.isTuple()) {
     const auto& values = value.toTupleRef().elements();
     for (std::size_t index = 0; index < values.size(); ++index) {
-      scan_any(values[index],
-               std::string(path) + "[" + std::to_string(index) + "]", depth + 1,
-               budget);
+      scan_any(values[index], path.element(index), depth + 1, budget);
     }
   } else if (value.isList()) {
     const auto values = value.toListRef();
     for (std::size_t index = 0; index < values.size(); ++index) {
-      scan_any(values[index],
-               std::string(path) + "[" + std::to_string(index) + "]", depth + 1,
-               budget);
+      scan_any(values[index], path.element(index), depth + 1, budget);
     }
   } else if (value.isGenericDict()) {
     std::size_t index = 0;
     for (const auto& entry : value.toGenericDict()) {
       if (entry.key().isString()) {
-        charge_runtime_metadata(
-            budget, std::string(path) + ".key[" + std::to_string(index) + "]",
-            entry.key().toStringRef().size());
+        charge_runtime_metadata(budget, path.key(index),
+                                entry.key().toStringRef().size());
       }
-      scan_any(entry.key(),
-               std::string(path) + ".key[" + std::to_string(index) + "]",
-               depth + 1, budget);
-      scan_any(entry.value(),
-               std::string(path) + ".value[" + std::to_string(index) + "]",
-               depth + 1, budget);
+      scan_any(entry.key(), path.key(index), depth + 1, budget);
+      scan_any(entry.value(), path.value(index), depth + 1, budget);
       ++index;
     }
   }
 }
 
 void validate_runtime(const c10::IValue& value, const ValueSchema& schema,
-                      std::string_view path, std::size_t depth,
+                      const DiagnosticPath& path, std::size_t depth,
                       RuntimeBudget& budget) {
-  const auto diagnostic_path = display_name(schema, path);
+  const auto diagnostic_path = path.named(schema.name);
   if (value.isNone() && schema.nullable) {
     charge_runtime(budget, diagnostic_path, depth);
     return;
   }
   if (!value_matches_kind(value, schema.kind)) {
     throw_schema_error(
-        diagnostic_path, std::string(value_kind_name(schema.kind)),
+        diagnostic_path.str(), std::string(value_kind_name(schema.kind)),
         value.tagKind(), "Match the declared structured value schema.");
   }
   if (schema.kind == ValueKind::any) {
@@ -365,15 +362,14 @@ void validate_runtime(const c10::IValue& value, const ValueSchema& schema,
       const auto& values = value.toTupleRef().elements();
       if (values.size() != schema.elements.size()) {
         throw_schema_error(
-            diagnostic_path,
+            diagnostic_path.str(),
             std::to_string(schema.elements.size()) + " tuple elements",
             std::to_string(values.size()) + " tuple elements",
             "Produce the declared tuple cardinality.");
       }
       for (std::size_t index = 0; index < values.size(); ++index) {
         validate_runtime(values[index], schema.elements[index],
-                         std::string(path) + "[" + std::to_string(index) + "]",
-                         depth + 1, budget);
+                         path.element(index), depth + 1, budget);
       }
       return;
     }
@@ -381,8 +377,7 @@ void validate_runtime(const c10::IValue& value, const ValueSchema& schema,
       const auto values = value.toListRef();
       for (std::size_t index = 0; index < values.size(); ++index) {
         validate_runtime(values[index], schema.elements.front(),
-                         std::string(path) + "[" + std::to_string(index) + "]",
-                         depth + 1, budget);
+                         path.element(index), depth + 1, budget);
       }
       return;
     }
@@ -391,7 +386,7 @@ void validate_runtime(const c10::IValue& value, const ValueSchema& schema,
       std::map<std::string, c10::IValue> actual_fields;
       for (const auto& entry : dictionary) {
         if (!entry.key().isString()) {
-          throw_schema_error(diagnostic_path, "string dictionary keys",
+          throw_schema_error(diagnostic_path.str(), "string dictionary keys",
                              entry.key().tagKind(),
                              "Use string keys at the schema boundary.");
         }
@@ -399,7 +394,7 @@ void validate_runtime(const c10::IValue& value, const ValueSchema& schema,
         charge_runtime_metadata(budget, diagnostic_path, key_view.size());
         const std::string key(key_view);
         if (!schema.allow_extra_fields && !schema.fields.contains(key)) {
-          throw_schema_error(diagnostic_path + "." + key,
+          throw_schema_error(diagnostic_path.field(key).str(),
                              "a declared dictionary field", "unexpected",
                              "Remove or declare the field.");
         }
@@ -409,19 +404,19 @@ void validate_runtime(const c10::IValue& value, const ValueSchema& schema,
         const auto found = actual_fields.find(name);
         if (found == actual_fields.end()) {
           if (field_schema.required) {
-            throw_schema_error(diagnostic_path + "." + name,
+            throw_schema_error(diagnostic_path.field(name).str(),
                                "a required dictionary field", "missing",
                                "Provide every required field.");
           }
           continue;
         }
-        validate_runtime(found->second, field_schema,
-                         std::string(path) + "." + name, depth + 1, budget);
+        validate_runtime(found->second, field_schema, path.field(name),
+                         depth + 1, budget);
         actual_fields.erase(found);
       }
       if (schema.allow_extra_fields) {
         for (const auto& [name, extra] : actual_fields) {
-          scan_any(extra, std::string(path) + "." + name, depth + 1, budget);
+          scan_any(extra, path.field(name), depth + 1, budget);
         }
       }
       return;
@@ -595,7 +590,7 @@ void validate_value(const c10::IValue& value, const ValueSchema& schema,
                     std::string_view path, const ValueSchemaLimits& limits) {
   validate_value_schema(schema, path, limits);
   RuntimeBudget budget{limits};
-  validate_runtime(value, schema, path, 1, budget);
+  validate_runtime(value, schema, DiagnosticPath(path), 1, budget);
 }
 
 std::string canonical_value_schema(const ValueSchema& schema,
