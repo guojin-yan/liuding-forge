@@ -29,6 +29,11 @@ struct ModelSpec {
   std::int64_t mask_channels = 32;
   std::int64_t rtdetr_max_encoder_elements = 16777216;
   ///< RT-DETR encoder allocation bound; nondefault values bind run identity.
+  bool scale_yolo_attention_queries = false;
+  ///< Explicit spatial-attention rounding policy for YOLO11/YOLO26 graphs.
+  ///< True scales Q before QK, binds graph/recipe identity and requires
+  ///< schema2. False retains the existing post-QK path and canonical recipe
+  ///< identity.
 };
 /** @brief Axis-aligned candidate expansion policy, independent of loss gains.
  */

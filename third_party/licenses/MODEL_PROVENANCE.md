@@ -25,6 +25,8 @@ C++ 模块、head、损失、匹配、增强和解码在对照上游模块顺序
 
 空间注意力的乘后分数缩放与 FP32 softmax 输出边界对照 `cb13d5f9cfbd6f299da3620c625f81d721dc2849` 的 `nn/modules/block.py::Attention.forward`（SHA-256 `eaa56f73fc3d499ee403ef50b9a100a84c79710c891cf6393bccebb0c2d3eeb0`）；原生保留 FP32 softmax。独立固定测试隔离卷积，核对官方注意力输出、QKV 梯度及 FP16 autocast 下有符号输出梯度的反向结果，继续适用上述 Ultralytics AGPL-3.0 归属及分发审查边界。
 
+显式 `scale_attention_queries` 策略另对照 Ultralytics `8.4.177` 的同一 `Attention.forward`（`nn/modules/block.py` SHA-256 `3be57fed557f10f76701f66cf91788bc6ec9ce1683f1a34b407aba65847c744f`），在 QK 乘法之前缩放 Q。新旧官方顺序各自保留图及恢复身份，不将其中一个替换为另一份参考。开发脚本 `tests/unit/vision/reference/generate_yolo_query_attention.py` 直接运行未修改的较新官方 forward，生成 CPU FP32 与 gfx1100 ROCm FP32/FP16/BF16 固定输出及完整 QKV 梯度；该生产者范围不扩张产品版本或设备资格，继续适用上述 Ultralytics AGPL-3.0 归属与分发审查边界。
+
 有符号梯度的高灵敏度参考分别由 PyTorch `2.14.0+rocm10.1.0` 的 gfx1100 与 `2.14.1+cu126` 的 sm75、sm86 执行未修改的官方 forward 生成，测试按实际后端与 CUDA 架构选择固定参考，保留相同数值容差。该参考生产者限制不表示产品仅支持这些 PyTorch 版本；尚无相应参考的 CUDA 架构只跳过此项专用合同。
 
 `vision/tasks/data/opencv_preparation.cpp` 和 `yolo_original.cpp` 的检测增强顺序、伙伴缓存规则、Mosaic、透视、MixUp、HSV 及翻转对照 Ultralytics `cb13d5f9cfbd6f299da3620c625f81d721dc2849` 的 `ultralytics/data/base.py`、`data/augment.py` 和 `utils/instance.py` 作 C++ 适配；独立参考的文件摘要保存在 `tests/fixtures/vision/yolo_opencv.json`。有界增强计划、逻辑 worker 和原生检查点采用本项目接口，随机数引擎独立；这些实现差异不消除上游归属，适配继续适用已保留的 Ultralytics AGPL-3.0 条款及上述分发审查边界。

@@ -9,6 +9,7 @@ namespace jyppx::liuding::vision::tasks::detail {
 void catalog_extended(std::vector<CapabilityRecord>&);
 void bind_extended(const RecipeSpec&,TaskBinding&,const YoloDataOptions&);
 void catalog_yolo(std::vector<CapabilityRecord>&);
+void describe_yolo_options(const ModelSpec&, CapabilityRecord&);
 void bind_yolo(const RecipeSpec&, TaskBinding&, const YoloDataOptions&);
 void catalog_rcnn(std::vector<CapabilityRecord>&);
 void bind_rcnn(const RecipeSpec&, TaskBinding&, const YoloDataOptions&);

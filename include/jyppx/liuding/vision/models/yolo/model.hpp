@@ -51,6 +51,11 @@ struct ModelOptions {
   std::int64_t keypoints = 17;  ///< [1,256].
   std::int64_t keypoint_dimensions = 3;  ///< 2 (xy) or 3 (xy/visibility logit).
   double dropout = 0;  ///< Classification dropout probability in [0,1).
+  bool scale_attention_queries = false;
+  ///< Spatial attention only: scale Q before QK instead of scaling QK scores.
+  ///< Select from the exact reference source; changes rounding and graph
+  ///< revision, not parameter topology. Graphs without spatial attention reject
+  ///< true. Default preserves the existing post-QK reference and resume math.
 };
 
 /** @brief Architecture facts, distinct from pretrained/task qualification. */

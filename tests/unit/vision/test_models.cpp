@@ -8,6 +8,7 @@
 #include "yolo_attention_cuda_sm75_reference.hpp"
 #include "yolo_attention_cuda_sm86_reference.hpp"
 #include "yolo_attention_reference.hpp"
+#include "yolo_query_attention_reference.hpp"
 
 #include <jyppx/liuding/optim/sgd_adapter.hpp>
 #include <jyppx/liuding/training/amp/autocast.hpp>
@@ -238,6 +239,127 @@ TEST(VisionModelGraph, SpatialAttentionRevisionPreservesUnaffectedFamilies) {
   }
 }
 
+void check_query_attention_reference(const Device& device,
+                                     c10::ScalarType dtype) {
+  namespace d = models::yolo::detail;
+  namespace r = yolo_query_attention_reference;
+  struct Packed final : d::Unit {
+    Tensor value;
+    explicit Packed(const Tensor& input) {
+      value = register_parameter("value", input.clone());
+    }
+    Tensor run(const Tensor&) override { return value; }
+  };
+  struct Zero final : d::Unit {
+    Tensor run(const Tensor& input) override {
+      return torch::zeros_like(input);
+    }
+  };
+  const auto packed = (((torch::arange(24 * 128, torch::kInt64) * 37)
+                            .remainder(101)
+                            .to(torch::kFloat32) -
+                        50)
+                           .view({1, 24, 1, 128}) /
+                       23)
+                          .to(device, dtype);
+  auto projection = std::make_shared<Packed>(packed);
+  d::Attention attention(12, 2, false, 1, true);
+  attention.qkv = projection;
+  attention.projection = std::make_shared<d::Identity>();
+  attention.positional = std::make_shared<Zero>();
+  Tensor output, loss;
+  {
+    std::unique_ptr<training::amp::AutocastGuard> autocast;
+    if (dtype != torch::kFloat32)
+      autocast = std::make_unique<training::amp::AutocastGuard>(
+          c10::DeviceType::CUDA, dtype);
+    output = attention
+                 .run(torch::zeros({1, 12, 1, 128},
+                                   torch::TensorOptions().device(device)))
+                 .to(torch::kFloat32);
+    const auto adjoint = (((torch::arange(output.numel(), torch::kInt64) * 29)
+                               .remainder(97)
+                               .to(torch::kFloat32) -
+                           48)
+                              .view(output.sizes())
+                              .to(device) /
+                          31);
+    loss = (output * adjoint).sum() * 512;
+  }
+  loss.backward();
+  const auto tensor = [&](const auto& values, std::vector<I> shape) {
+    return torch::tensor(std::vector<float>(values.begin(), values.end()))
+        .view(shape)
+        .to(device);
+  };
+  Tensor expected_output, expected_gradient;
+  if (device.is_cpu()) {
+    expected_output = tensor(r::cpu_output, {1, 12, 1, 128});
+    expected_gradient = tensor(r::cpu_gradient, {1, 24, 1, 128});
+  } else if (dtype == torch::kFloat32) {
+    expected_output = tensor(r::rocm_output, {1, 12, 1, 128});
+    expected_gradient = tensor(r::rocm_gradient, {1, 24, 1, 128});
+  } else if (dtype == torch::kFloat16) {
+    expected_output = tensor(r::fp16_output, {1, 12, 1, 128});
+    expected_gradient = tensor(r::fp16_gradient, {1, 24, 1, 128});
+  } else {
+    expected_output = tensor(r::bf16_output, {1, 12, 1, 128});
+    expected_gradient = tensor(r::bf16_gradient, {1, 24, 1, 128});
+  }
+  EXPECT_TRUE(torch::allclose(output, expected_output, 2e-4, 2e-5));
+  EXPECT_TRUE(torch::allclose(projection->value.grad().to(torch::kFloat32),
+                              expected_gradient, 2e-4, 2e-5));
+}
+
+TEST(VisionModelGraph, QueryScalingCpuMatchesNewerOfficialReference) {
+  check_query_attention_reference(Device(torch::kCPU), torch::kFloat32);
+}
+
+TEST(VisionModelGraph, QueryScalingRocmMatchesNewerOfficialReference) {
+#if defined(USE_ROCM)
+  if (!torch::cuda::is_available()) GTEST_SKIP() << "ROCm device unavailable";
+  for (const auto dtype :
+       {torch::kFloat32, torch::kFloat16, torch::kBFloat16}) {
+    SCOPED_TRACE(c10::toString(dtype));
+    check_query_attention_reference(Device(torch::kCUDA, 0), dtype);
+  }
+#else
+  GTEST_SKIP() << "Fixed signed adjoints are pinned to gfx1100 ROCm";
+#endif
+}
+
+TEST(VisionModelGraph, QueryScalingBindsRevisionAndEverySpatialBlock) {
+  namespace y = models::yolo;
+  namespace d = models::yolo::detail;
+  for (const auto family : {y::Family::yolo11, y::Family::yolo26}) {
+    y::ModelOptions options{.family = family, .num_classes = 3};
+    auto original = y::create_model(options);
+    options.scale_attention_queries = true;
+    auto candidate = y::create_model(options);
+    EXPECT_TRUE(y::describe_model(options).revision.starts_with(
+        "native-yolo-graph/v5/"));
+    const auto old_parameters = original.state().named_parameters();
+    const auto new_parameters = candidate.state().named_parameters();
+    ASSERT_EQ(old_parameters.size(), new_parameters.size());
+    for (const auto& p : old_parameters)
+      EXPECT_EQ(p.value().sizes(), new_parameters[p.key()].sizes());
+    std::size_t count = 0;
+    for (const auto& module : candidate.state().module().named_modules()) {
+      auto attention = std::dynamic_pointer_cast<d::Attention>(module.value());
+      if (!attention) continue;
+      ++count;
+      EXPECT_TRUE(attention->scale_queries);
+      EXPECT_FALSE(attention->area_attention);
+    }
+    EXPECT_GT(count, 0U);
+  }
+  for (const auto family : {y::Family::v8, y::Family::yolo12}) {
+    y::ModelOptions options{.family = family};
+    options.scale_attention_queries = true;
+    EXPECT_THROW(y::describe_model(options), InvalidArgument);
+  }
+}
+
 c10::IValue on_device(const c10::IValue& value, const Device& device) {
   if (value.isTensor()) return value.toTensor().to(device);
   if (value.isTuple()) {
@@ -250,7 +372,7 @@ c10::IValue on_device(const c10::IValue& value, const Device& device) {
 }
 
 void train(const t::CapabilityRecord& entry, const Device& device,
-           c10::ScalarType dtype) {
+           c10::ScalarType dtype, bool scale_queries = false) {
   // The classic 4096-wide VGG region head needs a separate memory admission.
   if (entry.architecture == "fast_rcnn_vgg16" &&
       std::getenv("JYPPX_LIUDING_VISION_VGG_RESOURCE_GATE") == nullptr)
@@ -264,6 +386,7 @@ void train(const t::CapabilityRecord& entry, const Device& device,
   recipe.model.task = entry.task;
   recipe.model.variant = entry.variant;
   recipe.model.num_classes = 3;
+  recipe.model.scale_yolo_attention_queries = scale_queries;
   recipe.device = device;
   recipe.training.source = "__execution_fixture__";
   recipe.classification_root = "__execution_fixture__";
@@ -420,6 +543,38 @@ void train(const t::CapabilityRecord& entry, const Device& device,
 TEST_P(VisionModelTraining, CpuLossBackwardAndActualUpdate) {
   ASSERT_NO_FATAL_FAILURE(
       train(GetParam(), Device(torch::kCPU), torch::kFloat32));
+}
+
+TEST(VisionModelGraph, QueryScalingTasksCpuLossBackwardAndActualUpdate) {
+  for (const auto task : {K::detect, K::instance_segment, K::pose, K::obb}) {
+    t::ModelSpec spec;
+    spec.architecture = "yolo26n";
+    spec.task = task;
+    ASSERT_NO_FATAL_FAILURE(train(t::describe_binding(spec),
+                                  Device(torch::kCPU), torch::kFloat32, true));
+  }
+  t::ModelSpec spec;
+  spec.architecture = "yolo11n";
+  ASSERT_NO_FATAL_FAILURE(train(t::describe_binding(spec), Device(torch::kCPU),
+                                torch::kFloat32, true));
+}
+
+TEST(VisionModelGraph, QueryScalingTasksCudaAmpLossBackwardAndActualUpdate) {
+  if (!torch::cuda::is_available()) GTEST_SKIP() << "CUDA device unavailable";
+  for (const auto dtype : {torch::kFloat16, torch::kBFloat16}) {
+    for (const auto task : {K::detect, K::instance_segment, K::pose, K::obb}) {
+      SCOPED_TRACE(c10::toString(dtype));
+      t::ModelSpec spec;
+      spec.architecture = "yolo26n";
+      spec.task = task;
+      ASSERT_NO_FATAL_FAILURE(train(t::describe_binding(spec),
+                                    Device(torch::kCUDA, 0), dtype, true));
+    }
+    t::ModelSpec spec;
+    spec.architecture = "yolo11n";
+    ASSERT_NO_FATAL_FAILURE(
+        train(t::describe_binding(spec), Device(torch::kCUDA, 0), dtype, true));
+  }
 }
 
 struct AcceleratorCase {

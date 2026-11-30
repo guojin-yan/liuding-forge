@@ -1559,6 +1559,50 @@ TEST_F(VisionContracts, Yolo26ExplicitLossRecipeRoundTripAndBinding) {
   EXPECT_THROW(t::check_recipe(recipe), InvalidArgument);
 }
 
+TEST_F(VisionContracts, YoloQueryScalingBindsGraphAndResumeIdentity) {
+  t::RecipeSpec recipe;
+  recipe.schema_version = 2;
+  recipe.model.architecture = "yolo26n";
+  recipe.training.source = std::filesystem::absolute("a.json");
+  const auto original = t::recipe_json(recipe);
+  const auto identity = t::recipe_identity(recipe);
+  EXPECT_EQ(original.find("scale_yolo_attention_queries"), std::string::npos);
+  recipe.model.scale_yolo_attention_queries = true;
+  EXPECT_NE(t::recipe_identity(recipe), identity);
+  const auto restored =
+      t::parse_recipe(t::recipe_json(recipe), std::filesystem::current_path());
+  EXPECT_TRUE(restored.model.scale_yolo_attention_queries);
+  EXPECT_EQ(t::recipe_identity(restored), t::recipe_identity(recipe));
+  const auto binding = t::bind_task(restored);
+  EXPECT_EQ(binding.capability.revision,
+            t::describe_binding(restored.model).revision);
+  EXPECT_TRUE(binding.capability.revision.starts_with("native-yolo-graph/v5/"));
+  recipe.schema_version = 1;
+  EXPECT_THROW(t::check_recipe(recipe), InvalidArgument);
+  recipe.schema_version = 2;
+  recipe.model.architecture = "yolov8n";
+  EXPECT_THROW(t::check_recipe(recipe), InvalidArgument);
+  EXPECT_THROW(t::describe_binding(recipe.model), InvalidArgument);
+  recipe.model.architecture = "resnet18";
+  EXPECT_THROW(t::describe_binding(recipe.model), InvalidArgument);
+  recipe.model.architecture = "yolo26n";
+  recipe.model.scale_yolo_attention_queries = false;
+  EXPECT_EQ(t::recipe_json(recipe), original);
+  EXPECT_EQ(t::recipe_identity(recipe), identity);
+  const auto explicit_default = t::parse_recipe(
+      R"({"schema_version":2,"model":{"architecture":"yolo26n","scale_yolo_attention_queries":false},"dataset":{"format":"coco","source":"a.json"}})",
+      std::filesystem::current_path());
+  EXPECT_EQ(t::recipe_identity(explicit_default), identity);
+  for (const auto* value : {"null", "1", "\"true\""}) {
+    const auto json =
+        std::string(
+            R"({"schema_version":2,"model":{"architecture":"yolo26n","scale_yolo_attention_queries":)") +
+        value + R"(},"dataset":{"format":"coco","source":"a.json"}})";
+    EXPECT_THROW(t::parse_recipe(json, std::filesystem::current_path()),
+                 InvalidArgument);
+  }
+}
+
 TEST_F(VisionContracts, AnnotationBudgetsRoundTripAndBindResumeIdentity) {
   t::RecipeSpec recipe;
   recipe.training.source = std::filesystem::absolute("annotations.json");

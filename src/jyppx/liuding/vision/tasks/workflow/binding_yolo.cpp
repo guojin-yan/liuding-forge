@@ -40,6 +40,7 @@ y::ModelOptions Options(const ModelSpec& s) {
   o.keypoints = s.keypoints;
   o.keypoint_dimensions = s.keypoint_dimensions;
   o.mask_channels = s.mask_channels;
+  o.scale_attention_queries = s.scale_yolo_attention_queries;
   return o;
 }
 std::string Name(const y::ModelOptions& o) {
@@ -63,6 +64,11 @@ y::OriginalV5Options V5Options(const ModelSpec& s) {
 }
 }  // namespace
 namespace detail {
+void describe_yolo_options(const ModelSpec& spec,
+                           CapabilityRecord& capability) {
+  if (spec.scale_yolo_attention_queries)
+    capability.revision = y::describe_model(Options(spec)).revision;
+}
 void catalog_yolo(std::vector<CapabilityRecord>& entries) {
   for (const auto& o : y::model_catalog()) {
     auto d = y::describe_model(o);

@@ -153,13 +153,16 @@ struct Attention final : Unit {
   U qkv, projection, positional;
   I channels, heads, key_width, value_width, areas;
   bool area_attention;
-  Attention(I dim, I num_heads, bool area = false, I area_count = 1)
+  bool scale_queries;
+  Attention(I dim, I num_heads, bool area = false, I area_count = 1,
+            bool query_scaling = false)
       : channels(dim),
         heads(num_heads),
         key_width(dim / num_heads / (area ? 1 : 2)),
         value_width(dim / num_heads),
         areas(area ? area_count : 1),
-        area_attention(area) {
+        area_attention(area),
+        scale_queries(query_scaling) {
     if (heads < 1 || channels % heads || key_width < 1 || areas < 1)
       throw InvalidArgument("Invalid attention channel/head/area contract");
     qkv = register_module(
@@ -179,10 +182,12 @@ struct Attention final : Unit {
       auto q = packed.slice(2, 0, key_width);
       auto k = packed.slice(2, key_width, 2 * key_width);
       auto v = packed.slice(2, 2 * key_width);
-      // Match the official score scaling boundary: scaling Q before matmul
-      // introduces an extra low-precision rounding in mixed-precision runs.
-      auto scores = torch::matmul(q.transpose(-2, -1), k) *
-                    std::pow(static_cast<double>(key_width), -0.5);
+      // Retained official revisions use different rounding boundaries. Keep
+      // the established post-QK path unless query scaling is explicit.
+      const auto scale = std::pow(static_cast<double>(key_width), -0.5);
+      auto scores = scale_queries
+                        ? torch::matmul((q * scale).transpose(-2, -1), k)
+                        : torch::matmul(q.transpose(-2, -1), k) * scale;
       // Request the FP32 softmax output directly, as autocast does. Casting
       // scores first selects a different low-precision backward boundary.
       auto weights =
@@ -219,11 +224,12 @@ struct Attention final : Unit {
 };
 struct AttentionBlock final : Unit {
   U attention, ffn;
-  AttentionBlock(I dim, bool area = false, I count = 1, double ratio = 2.) {
+  AttentionBlock(I dim, bool area = false, I count = 1, double ratio = 2.,
+                 bool scale_queries = false) {
     attention = register_module(
-        "attn",
-        std::make_shared<Attention>(
-            dim, (std::max)(I{1}, dim / (area ? 32 : 64)), area, count));
+        "attn", std::make_shared<Attention>(
+                    dim, (std::max)(I{1}, dim / (area ? 32 : 64)), area, count,
+                    scale_queries));
     ffn = register_module(
         area ? "mlp" : "ffn",
         std::make_shared<Chain>(std::vector<U>{
@@ -262,7 +268,8 @@ struct Csp final : Unit {
   I hidden;
   bool chain_only;
   Csp(I in, I out, I repeats, bool shortcut, const std::string& kind,
-      double expansion = .5, bool c3k = false, bool attn = false)
+      double expansion = .5, bool c3k = false, bool attn = false,
+      bool scale_queries = false)
       : hidden(static_cast<I>(out * expansion)), chain_only(kind == "C2") {
     a = register_module("cv1", C(in, 2 * hidden));
     tail =
@@ -273,7 +280,8 @@ struct Csp final : Unit {
       if (attn)
         unit = std::make_shared<Chain>(std::vector<U>{
             std::make_shared<Bottleneck>(hidden, hidden, shortcut),
-            std::make_shared<AttentionBlock>(hidden)});
+            std::make_shared<AttentionBlock>(hidden, false, 1, 2.,
+                                             scale_queries)});
       else if (kind == "C3k2" && c3k)
         unit = std::make_shared<C3>(hidden, hidden, 2, shortcut, .5, false, 3);
       else
@@ -316,14 +324,15 @@ struct Sppf final : Unit {
 struct C2Psa final : Unit {
   U a, b, blocks;
   I hidden;
-  C2Psa(I in, I out, I repeats) : hidden(out / 2) {
+  C2Psa(I in, I out, I repeats, bool scale_queries = false) : hidden(out / 2) {
     if (in != out)
       throw InvalidArgument("C2PSA requires equal input/output channels");
     a = register_module("cv1", C(in, 2 * hidden));
     b = register_module("cv2", C(2 * hidden, out));
     std::vector<U> units;
     for (I i = 0; i < repeats; ++i)
-      units.push_back(std::make_shared<AttentionBlock>(hidden));
+      units.push_back(std::make_shared<AttentionBlock>(hidden, false, 1, 2.,
+                                                       scale_queries));
     blocks = register_module("m", std::make_shared<Chain>(units));
   }
   Tensor run(const Tensor& x) override {

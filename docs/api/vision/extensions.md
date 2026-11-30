@@ -4,6 +4,8 @@
 
 ## 模型选择
 
+含空间注意力的 YOLO11/YOLO26 可通过 `ModelOptions::scale_attention_queries`，或 schema2 配方中的 `model.scale_yolo_attention_queries`，显式选择 QK 乘法之前的 Q 缩放。默认 `false` 保留既有的乘后分数缩放及图 v4；`true` 使用图 v5，对应 Ultralytics 8.4.177 的 `Attention.forward`。两种顺序会产生不同的浮点舍入，应依据固定的官方源码选择；候选边长策略和损失系数不会隐式选择注意力策略。开启项参与图、配方及恢复身份，跨策略使用权重初始化开始新训练；省略或显式 `false` 保留原配方身份。没有空间注意力的图和 schema1 配方拒绝开启。参数与缓冲布局保持不变；局部数值对照不代表完整任务精度或训练速度已达标。
+
 RT-DETR 可在 recipe 的 `model.rtdetr_max_encoder_elements` 显式设置编码器每次分配的元素上限，默认 `16777216`，范围 `1..1073741824`；直接构造模型时对应 `RtDetrOptions::max_encoder_elements`。增大额度允许更大的 batch，并增加可能的内存和显存需求；它不改变模型参数或训练数学行为。非默认额度纳入训练和恢复身份，其余模型拒绝非默认设置。
 
 RT-DETR 的 `RtDetrOptions::encoder_recomputation` 默认关闭；视觉训练配方通过 `schema_version: 2` 下的 `extension.activation_recomputation` 选择。开启后，ROCm FP32 训练保留原始全空间排序，仅为选中的编码器位置重新建立可微计算图，以减少中间张量及无效反向计算。CPU、NVIDIA、autocast、评估、no-grad 和严格确定性模式保留原路径。参数及缓冲区布局保持，计算形状变化可能产生浮点舍入差异；不保证逐位一致、最终任务精度或所有容量的加速。该配方字段参与训练与恢复身份，续训时应保持一致；旧配方版本拒绝开启此项。

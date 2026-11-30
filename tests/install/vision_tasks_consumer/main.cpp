@@ -523,6 +523,30 @@ int main() try {
       throw std::runtime_error(
           "installed YOLO26 candidate policy binding mismatch");
   }
+  {
+    auto query_recipe = criterion_roundtrip;
+    query_recipe.schema_version = 2;
+    query_recipe.model.scale_yolo_attention_queries = true;
+    const auto restored = tasks::parse_recipe(tasks::recipe_json(query_recipe),
+                                              std::filesystem::current_path());
+    auto binding = tasks::bind_task(restored);
+    auto model =
+        std::dynamic_pointer_cast<jyppx::liuding::models::yolo::ModelImpl>(
+            binding.model->state().shared_module());
+    if (!model || !model->options().scale_attention_queries ||
+        !binding.capability.revision.starts_with("native-yolo-graph/v5/") ||
+        tasks::recipe_identity(restored) !=
+            tasks::recipe_identity(query_recipe))
+      throw std::runtime_error("installed YOLO query scaling policy mismatch");
+    model->train();
+    auto output = model->forward(torch::randn({2, 3, 32, 32}));
+    output[0].square().mean().backward();
+    const auto weight = model->named_parameters()["model.0.conv.weight"];
+    if (!weight.grad().defined() ||
+        !torch::isfinite(weight.grad()).all().item<bool>())
+      throw std::runtime_error(
+          "installed YOLO query scaling backward mismatch");
+  }
 #endif
   tasks::TrainRequest measured;
   measured.phase_observer = [](std::string_view) {};

@@ -383,9 +383,13 @@ ModelDefinition describe_model(const ModelOptions& o) {
                (layer.kind == "C3k2" && layer.args.size() > 3 &&
                 layer.args[3] != 0);
       });
-  d.revision = std::string(spatial_attention ? "native-yolo-graph/v4/"
-                           : legacy_sppf     ? "native-yolo-graph/v2/"
-                                             : "native-yolo-graph/v1/") +
+  if (o.scale_attention_queries && !spatial_attention)
+    throw InvalidArgument("Query scaling requires spatial attention");
+  d.revision = std::string(spatial_attention && o.scale_attention_queries
+                               ? "native-yolo-graph/v5/"
+                           : spatial_attention ? "native-yolo-graph/v4/"
+                           : legacy_sppf       ? "native-yolo-graph/v2/"
+                                               : "native-yolo-graph/v1/") +
                graph.sha;
   d.reg_max = o.reg_max ? o.reg_max : o.family == Family::yolo26 ? 1 : 16;
   d.end_to_end = o.family == Family::yolo26 && o.task != Task::classify;
@@ -488,7 +492,8 @@ struct ModelImpl::Impl {
         else if (l.kind == "C3k2")
           unit = std::make_shared<Csp>(
               in, out, n, true, l.kind, a(2, .5),
-              a(1, 0) != 0 || CapacityIndex(o.capacity) >= 2, a(3, 0) != 0);
+              a(1, 0) != 0 || CapacityIndex(o.capacity) >= 2, a(3, 0) != 0,
+              o.scale_attention_queries);
         else if (l.kind == "SPPF")
           // Upstream restores the first activation for legacy short rows;
           // the extended YOLO26 row keeps its unactivated first projection.
@@ -496,7 +501,7 @@ struct ModelImpl::Impl {
                                         static_cast<I>(a(2, 3)), a(3, 0) != 0,
                                         l.args.size() <= 2);
         else if (l.kind == "C2PSA")
-          unit = std::make_shared<C2Psa>(in, out, n);
+          unit = std::make_shared<C2Psa>(in, out, n, o.scale_attention_queries);
         else if (l.kind == "A2C2f")
           unit = std::make_shared<AreaCsp>(in, out, n, a(1, 1) != 0,
                                            static_cast<I>(a(2, 1)),

@@ -10,6 +10,7 @@ void bind_extended(const RecipeSpec&,TaskBinding&,const YoloDataOptions&) {}
 #endif
 #if !defined(JYPPX_VISION_WITH_YOLO)
 void catalog_yolo(std::vector<CapabilityRecord>&) {}
+void describe_yolo_options(const ModelSpec&, CapabilityRecord&) {}
 void bind_yolo(const RecipeSpec&, TaskBinding&, const YoloDataOptions&) {}
 #endif
 #if !defined(JYPPX_VISION_WITH_RCNN)

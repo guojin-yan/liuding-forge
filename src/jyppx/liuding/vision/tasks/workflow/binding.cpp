@@ -52,7 +52,13 @@ CapabilityRecord describe_binding(const ModelSpec& spec) {
         "Model/task/variant is not present in the installed vision catalog: " +
         spec.architecture);
 
-  return *it;
+  auto capability = *it;
+  if (spec.scale_yolo_attention_queries) {
+    if (capability.component != "models_yolo")
+      throw InvalidArgument("Query scaling requires a spatial YOLO graph");
+    detail::describe_yolo_options(spec, capability);
+  }
+  return capability;
 }
 TaskBinding bind_task(const RecipeSpec& r) {
   check_recipe(r);
