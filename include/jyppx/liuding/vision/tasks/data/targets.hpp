@@ -19,6 +19,13 @@ namespace jyppx::liuding::vision::tasks {
  * maps (-1 background); later retained object rows win overlapping pixels.
  * This canonical rasterization does not promise upstream data augmentation or
  * mask-ratio equivalence.
+ * Explicit opencv_overlap instead accepts one polygon per retained object,
+ * truncates vertices to integer coordinates, fills on the full uint8 canvas,
+ * and linearly shrinks to floor(H/ratio),floor(W/ratio). Stable descending
+ * reduced-mask area reorders boxes/masks together; smaller/later objects own
+ * overlapping pixels. RLE/multiple rings reject in this profile. Each output,
+ * per-object point buffer and reusable full canvas is element-bounded; this
+ * does not bound total process memory or qualify earlier data preparation.
  */
 TaskTargets project_task_targets(const data::image::ImageBatch& batch,
                                  const YoloTaskOptions& task,

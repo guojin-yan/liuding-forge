@@ -3,6 +3,7 @@
 // Project alias: JYPPX Training Framework
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
+#include "data/segmentation_projection.hpp"
 #include "segmentation_loss.hpp"
 #include "training/class_weights.hpp"
 #include "yolo26_obb.hpp"
@@ -53,6 +54,7 @@ TaskTargets Targets(const c10::IValue& value) {
           tensors.size() == 5 ? tensors[4] : Tensor{}};
 }
 void Validate(const YoloTaskOptions& o) {
+  detail::check_segmentation_projection(o);
   if ((o.segmentation_loss != SegmentationLossProfile::score_weighted &&
        o.segmentation_loss !=
            SegmentationLossProfile::positive_area_bce_dice) ||

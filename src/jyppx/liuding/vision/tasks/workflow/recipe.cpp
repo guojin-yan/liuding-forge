@@ -216,6 +216,7 @@ RecipeSpec parse_recipe(std::string_view text,
            "model",
            "yolo26_loss",
            "segmentation_loss",
+           "segmentation_targets",
            "yolo26_warmup",
            "extension",
            "dataset",
@@ -273,6 +274,21 @@ RecipeSpec parse_recipe(std::string_view text,
            "horizontal_keypoint_permutations",
            "vertical_keypoint_permutations"});
   RecipeSpec r;
+  if (j.contains("segmentation_targets")) {
+    const auto& target = j.at("segmentation_targets");
+    Keys(target, {"profile", "mask_ratio"});
+    if (!target.contains("profile") || !target.at("profile").is_string() ||
+        target.at("profile").get<std::string>() != "opencv-overlap")
+      throw InvalidArgument("Unknown explicit segmentation target projection");
+    r.segmentation_targets = SegmentationTargetProjection::opencv_overlap;
+    if (target.contains("mask_ratio")) {
+      const auto& ratio = target.at("mask_ratio");
+      if (!ratio.is_number_integer() || ratio.get<double>() < 1 ||
+          ratio.get<double>() > 64)
+        throw InvalidArgument("Segmentation mask_ratio must be in [1,64]");
+      r.segmentation_mask_ratio = ratio.get<std::int64_t>();
+    }
+  }
   if (j.contains("segmentation_loss")) {
     if (!j["segmentation_loss"].is_string())
       throw InvalidArgument(
@@ -873,6 +889,18 @@ RecipeSpec parse_recipe(std::string_view text,
   return r;
 }
 void check_recipe(const RecipeSpec& r) {
+  if ((r.segmentation_targets != SegmentationTargetProjection::canonical &&
+       r.segmentation_targets !=
+           SegmentationTargetProjection::opencv_overlap) ||
+      r.segmentation_mask_ratio < 1 || r.segmentation_mask_ratio > 64 ||
+      (r.segmentation_targets == SegmentationTargetProjection::canonical &&
+       r.segmentation_mask_ratio != 4) ||
+      (r.segmentation_targets == SegmentationTargetProjection::opencv_overlap &&
+       (r.schema_version < 2 || !r.model.architecture.starts_with("yolo26") ||
+        r.model.task != TaskKind::instance_segment ||
+        r.segmentation_loss !=
+            SegmentationLossProfile::positive_area_bce_dice)))
+    throw InvalidArgument("Inapplicable segmentation target projection");
   if ((r.segmentation_loss != SegmentationLossProfile::score_weighted &&
        r.segmentation_loss !=
            SegmentationLossProfile::positive_area_bce_dice) ||
@@ -1493,6 +1521,9 @@ std::string recipe_json(const RecipeSpec& r) {
     j["model"]["scale_yolo_attention_queries"] = true;
   if (r.segmentation_loss == SegmentationLossProfile::positive_area_bce_dice)
     j["segmentation_loss"] = "positive-area-bce-dice";
+  if (r.segmentation_targets == SegmentationTargetProjection::opencv_overlap)
+    j["segmentation_targets"] = {{"profile", "opencv-overlap"},
+                                 {"mask_ratio", r.segmentation_mask_ratio}};
   if (r.yolo26_loss) {
     const auto& loss = *r.yolo26_loss;
     j["yolo26_loss"] = {{"box_gain", loss.box_gain},

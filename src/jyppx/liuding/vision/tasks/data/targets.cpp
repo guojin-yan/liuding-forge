@@ -3,6 +3,8 @@
 // Project alias: JYPPX Training Framework
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
+#include "segmentation_projection.hpp"
+
 #include <jyppx/liuding/foundation/error.hpp>
 #include <jyppx/liuding/vision/tasks/data/targets.hpp>
 
@@ -75,8 +77,12 @@ void Rasterize(const VisionObject& object, Tensor mask) {
 TaskTargets project_task_targets(const ImageBatch& batch,
                                  const YoloTaskOptions& task,
                                  const YoloDataOptions& data_options) {
+  detail::check_segmentation_projection(task);
   TaskTargets result;
   result.boxes = build_yolo_targets(batch, data_options);
+  if (task.segmentation_targets == SegmentationTargetProjection::opencv_overlap)
+    return detail::project_opencv_overlap_targets(
+        batch, std::move(result.boxes), task, data_options);
   const I rows = result.boxes.size(0), h = batch.images.size(2),
           w = batch.images.size(3);
   const auto host =

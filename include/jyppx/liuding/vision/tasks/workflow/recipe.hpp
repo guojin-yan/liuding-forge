@@ -99,6 +99,10 @@ struct RecipeSpec {
       SegmentationLossProfile::score_weighted;
   ///< Schema2 YOLO26 segment opt-in; nondefault objective binds resume
   ///< identity.
+  SegmentationTargetProjection segmentation_targets =
+      SegmentationTargetProjection::canonical;
+  std::int64_t segmentation_mask_ratio = 4;
+  ///< Explicit OpenCV overlap projection and its grid bind resume identity.
   Yolo26WarmupRecipe yolo26_warmup;
   std::vector<std::int64_t> rtdetr_training_sizes;
   ///< Explicit square model-input sizes, sampled with replacement per batch.

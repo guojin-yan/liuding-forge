@@ -26,6 +26,7 @@
 #endif
 #include <jyppx/liuding/vision/tasks/data/context.hpp>
 #include <jyppx/liuding/vision/tasks/data/opencv_preparation.hpp>
+#include <jyppx/liuding/vision/tasks/data/targets.hpp>
 #include <jyppx/liuding/vision/tasks/data/yolo_original.hpp>
 #include <jyppx/liuding/vision/tasks/tracking/workflow.hpp>
 #include <jyppx/liuding/vision/tasks/yolo_detection.hpp>
@@ -44,6 +45,7 @@
 #include <fstream>
 #include <iostream>
 #include <map>
+#include <optional>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -242,6 +244,46 @@ int main() try {
       check_segmentation_loss(torch::Device(torch::kCPU));
   const auto cpu_area_segmentation =
       check_segmentation_loss(torch::Device(torch::kCPU), true);
+  const auto check_segmentation_projection = [](torch::Device device) {
+    namespace im = jyppx::liuding::data::image;
+    im::ImageBatch batch;
+    batch.images = torch::zeros(
+        {1, 3, 8, 8},
+        torch::TensorOptions().device(device).dtype(torch::kUInt8));
+    batch.items.resize(1);
+    auto annotation = std::make_shared<im::VisionAnnotationRecord>();
+    im::VisionObject large, small;
+    large.category = 0;
+    large.box = im::ImageBox{0, 0, 7, 7};
+    large.polygons = {{{0, 0}, {7, 0}, {7, 7}, {0, 7}}};
+    small.category = 1;
+    small.box = im::ImageBox{2, 2, 5, 5};
+    small.polygons = {{{2, 2}, {5, 2}, {5, 5}, {2, 5}}};
+    annotation->objects = {small, large};
+    batch.items[0].annotation = annotation;
+    tasks::YoloTaskOptions options;
+    options.task = tasks::TaskKind::instance_segment;
+    options.generation26 = true;
+    options.segmentation_loss =
+        tasks::SegmentationLossProfile::positive_area_bce_dice;
+    options.segmentation_targets =
+        tasks::SegmentationTargetProjection::opencv_overlap;
+    options.segmentation_mask_ratio = 2;
+    auto result = tasks::project_task_targets(batch, options);
+    if (result.masks.sizes() != torch::IntArrayRef({2, 4, 4}) ||
+        result.masks[0].sum().item<int>() != 12 ||
+        result.masks[1].sum().item<int>() != 4 ||
+        result.boxes[0][1].item<int>() != 0 ||
+        result.boxes[1][1].item<int>() != 1 ||
+        result.semantic_labels[0][1][1].item<int>() != 1 ||
+        annotation->objects[0].category != 1)
+      throw std::runtime_error("installed segmentation projection mismatch");
+    return std::array{result.boxes.cpu(), result.masks.cpu(),
+                      result.semantic_labels.cpu()};
+  };
+  std::optional<std::array<torch::Tensor, 3>> cpu_projection;
+  if (tasks::yolo_opencv_available())
+    cpu_projection = check_segmentation_projection(torch::Device(torch::kCPU));
   const auto check_pose_loss = [](torch::Device device) {
     tasks::YoloTaskOptions options;
     options.task = tasks::TaskKind::pose;
@@ -333,6 +375,14 @@ int main() try {
       throw std::runtime_error("installed native YOLO loss/gradient mismatch");
     const auto gpu_segmentation =
         check_segmentation_loss(torch::Device(torch::kCUDA, 0));
+    if (cpu_projection) {
+      const auto gpu_projection =
+          check_segmentation_projection(torch::Device(torch::kCUDA, 0));
+      for (std::size_t i = 0; i < gpu_projection.size(); ++i)
+        if (!torch::equal((*cpu_projection)[i], gpu_projection[i]))
+          throw std::runtime_error(
+              "installed segmentation projection CPU/GPU mismatch");
+    }
     const auto gpu_area_segmentation =
         check_segmentation_loss(torch::Device(torch::kCUDA, 0), true);
     for (std::size_t i = 0; i < cpu_segmentation.size(); ++i)

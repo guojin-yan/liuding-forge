@@ -69,6 +69,8 @@ YOLO26 实例分割在 schema2 配方中可显式选择 `segmentation_loss:"posi
 
 直接调用时，`TaskTargets::masks` 是 `[T,H,W]` 二值实例掩码，`semantic_labels` 是同网格的 int64 `[B,H,W]` 类别图，以 `-1` 表示背景。semantic 类别图显式决定重叠像素的单一监督类别。原生 canonical 投影按保留对象行依次覆盖，后行覆盖前行；其像素中心栅格化及原数据合同独立于上游 mask-ratio 和轮廓处理。每个展开的中间张量受 `max_mask_elements` 限制，该值不是整个进程或 allocator 的峰值上限。默认 `score-weighted` 保留原目标及配方身份；显式切换目标需以权重初始化开始新训练。
 
+YOLO26 的 `positive-area-bce-dice` 分割配方还可选择 `segmentation_targets:{"profile":"opencv-overlap","mask_ratio":4}`，需要构建 OpenCV 后端。它仅接收每个保留对象的单环多边形：顶点向零截断为整数，原尺寸 uint8 填充后以 OpenCV 线性缩减到 `floor(H/ratio) × floor(W/ratio)`，ratio 范围为 1～64 且输出非空。按缩减掩码面积稳定降序排列对象，等面积保留原顺序；后行覆盖前行，输出二值实例掩码和单类别图，框随相同行排列。该选项及比例绑定恢复身份，切换后需开始新训练；未选择时保留 canonical 投影及原身份。此投影拒绝 RLE 和多环，不改变上游导入、几何增强或等面积排序的官方兼容范围。
+
 `optimizer.weight_decay_overrides` 可显式覆盖指定参数或模块子树的权重衰减，例如 `[{"prefix":"model.enc_norm.weight","weight_decay":0.0001}]`。最长的点分隔前缀匹配生效，覆盖值为 batch 缩放后的绝对值，每条规则必须匹配至少一个可训练参数。规则参与配方和检查点身份；空规则列表沿用既有分组。
 
 `selection_metric` 与调参 `objective` 使用同一份任务指标约束，指标名称带 `validation.` 前缀，并要求开启 `full_validation_metrics`；`validation.loss` 适用于全部任务。

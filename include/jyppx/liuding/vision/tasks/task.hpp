@@ -40,6 +40,11 @@ enum class SegmentationLossProfile {
   positive_area_bce_dice =
       1  ///< YOLO26 positive/box-area mask mean and BCE+Dice.
 };
+/** @brief Mask rasterization and overlap policy, independent of the loss. */
+enum class SegmentationTargetProjection {
+  canonical = 0,      ///< Pixel-center union at full image resolution.
+  opencv_overlap = 1  ///< Integer polygon fill, linear shrink, area overlap.
+};
 /** @brief Rich targets retain one common box-row/object order. */
 struct TaskTargets {
   Tensor boxes;  ///< Floating [T,6] batch/class/xyxy canvas pixels.
@@ -82,6 +87,13 @@ struct YoloTaskOptions {
   ///< semantic_labels. It uses box_gain for both mask and semantic terms,
   ///< bilinearly resizes prototypes to the mask grid, and limits each expanded
   ///< intermediate to max_mask_elements (not total allocator memory).
+  SegmentationTargetProjection segmentation_targets =
+      SegmentationTargetProjection::canonical;
+  std::int64_t segmentation_mask_ratio = 4;
+  ///< opencv_overlap requires positive_area_bce_dice and the OpenCV backend.
+  ///< One polygon per object; stable descending mask area, later rows win
+  ///< overlap. Ratio [1,64] divides each canvas dimension with floor rounding.
+  ///< Canonical ignores no custom ratio: only its default value4 is accepted.
 };
 /** @brief Scalar differentiable loss and unscaled named observations. */
 struct TaskLoss {
