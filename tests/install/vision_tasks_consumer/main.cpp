@@ -38,6 +38,7 @@
 #endif
 #include <torch/version.h>
 
+#include <array>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -193,6 +194,44 @@ int main() try {
     return std::pair{loss.total.detach().cpu(), raw.grad().cpu()};
   };
   const auto cpu_yolo_loss = check_yolo_loss(torch::Device(torch::kCPU));
+  const auto check_segmentation_loss = [](torch::Device device) {
+    tasks::YoloTaskOptions options;
+    options.task = tasks::TaskKind::instance_segment;
+    options.generation26 = options.end_to_end = true;
+    options.one_to_many_initial = .8;
+    options.mask_channels = 2;
+    options.detection.num_classes = 2;
+    options.detection.reg_max = 1;
+    auto values = torch::linspace(-1., 2., 8 * 21).view({1, 8, 21});
+    values.slice(1, 0, 4).fill_(2);
+    std::array<torch::Tensor, 4> raw{
+        values.to(device).detach().clone().requires_grad_(true),
+        values.to(device).detach().clone().requires_grad_(true),
+        torch::linspace(-1., 1., 128)
+            .view({1, 2, 8, 8})
+            .to(device)
+            .requires_grad_(true),
+        torch::zeros({1, 2, 8, 8}, torch::TensorOptions().device(device))
+            .requires_grad_(true)};
+    tasks::TaskTargets target{
+        .boxes = torch::tensor({0.f, 1.f, 2.f, 2.f, 30.f, 30.f})
+                     .view({1, 6})
+                     .to(device),
+        .masks = torch::ones({1, 8, 8}, torch::TensorOptions().device(device))};
+    const auto loss = tasks::yolo_task_loss(raw, target, {32, 32}, options);
+    loss.total.backward();
+    std::vector<torch::Tensor> result{loss.total.detach().cpu()};
+    for (const auto& value : raw) {
+      if (!value.grad().defined() ||
+          !torch::isfinite(value.grad()).all().item<bool>() ||
+          value.grad().abs().sum().item<double>() == 0)
+        throw std::runtime_error("installed segmentation adjoint mismatch");
+      result.push_back(value.grad().cpu());
+    }
+    return result;
+  };
+  const auto cpu_segmentation =
+      check_segmentation_loss(torch::Device(torch::kCPU));
 #ifdef VISION_CONSUMER_NATIVE_GPU
   {
     if (!jyppx::liuding::cuda_is_available())
@@ -241,6 +280,12 @@ int main() try {
         !torch::allclose(cpu_yolo_loss.second, gpu_yolo_loss.second, 2e-4,
                          2e-5))
       throw std::runtime_error("installed native YOLO loss/gradient mismatch");
+    const auto gpu_segmentation =
+        check_segmentation_loss(torch::Device(torch::kCUDA, 0));
+    for (std::size_t i = 0; i < cpu_segmentation.size(); ++i)
+      if (!torch::allclose(cpu_segmentation[i], gpu_segmentation[i], 2e-4,
+                           2e-5))
+        throw std::runtime_error("installed segmentation CPU/GPU mismatch");
   }
 #endif
   {

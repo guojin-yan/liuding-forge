@@ -6,6 +6,7 @@
 // you may not use this file except in compliance with the License.
 
 #include "training/class_weights.hpp"
+#include "yolo_detection_detail.hpp"
 
 #include <jyppx/liuding/foundation/error.hpp>
 #include <jyppx/liuding/vision/ops/boxes.hpp>
@@ -382,9 +383,10 @@ YoloDecodedPrediction decode_yolo_detection(
           strides};
 }
 
-YoloDetectionLoss yolo_detection_loss(const Tensor& raw, const Tensor& targets,
-                                      std::array<std::int64_t, 2> image_size,
-                                      const YoloDetectionOptions& options) {
+detail::YoloDetectionEvaluation detail::evaluate_yolo_detection(
+    const Tensor& raw, const Tensor& targets,
+    std::array<std::int64_t, 2> image_size,
+    const YoloDetectionOptions& options) {
   ValidateRaw(raw, image_size, options);
   // Share one cast across all criterion branches. Casting each branch back
   // to FP16 separately rounds its adjoint before the branches accumulate.
@@ -474,7 +476,15 @@ YoloDetectionLoss yolo_detection_loss(const Tensor& raw, const Tensor& targets,
       (box_loss * options.box_gain + classification * options.class_gain +
        dfl_loss * options.dfl_gain) *
       raw.size(0);
-  return {total, box_loss, classification, dfl_loss, count};
+  return {{total, box_loss, classification, dfl_loss, count},
+          std::move(assigned)};
+}
+
+YoloDetectionLoss yolo_detection_loss(const Tensor& raw, const Tensor& targets,
+                                      std::array<std::int64_t, 2> image_size,
+                                      const YoloDetectionOptions& options) {
+  return detail::evaluate_yolo_detection(raw, targets, image_size, options)
+      .loss;
 }
 
 training::StepFunction make_yolo_detection_step(

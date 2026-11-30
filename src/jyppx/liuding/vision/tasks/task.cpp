@@ -5,6 +5,7 @@
 // you may not use this file except in compliance with the License.
 #include "training/class_weights.hpp"
 #include "yolo26_obb.hpp"
+#include "yolo_detection_detail.hpp"
 
 #include <jyppx/liuding/foundation/error.hpp>
 #include <jyppx/liuding/vision/ops/rotated.hpp>
@@ -228,7 +229,11 @@ TaskLoss Branch(const Tensor& raw, const Tensor& proto, const Tensor& semantic,
     result.total = result.total * raw.size(0);
     return result;
   }
-  auto prediction = decode_yolo_detection(head, size, o.detection);
+  const bool share_assignment =
+      o.generation26 && o.task == TaskKind::instance_segment;
+  auto prediction = share_assignment
+                        ? YoloDecodedPrediction{}
+                        : decode_yolo_detection(head, size, o.detection);
   TaskLoss result;
   auto zero = values.to(torch::kFloat32).sum() * 0;
   YoloAssignment assigned;
@@ -342,11 +347,20 @@ TaskLoss Branch(const Tensor& raw, const Tensor& proto, const Tensor& semantic,
       }
     }
   } else {
-    auto detection = yolo_detection_loss(head, t.boxes, size, o.detection);
-    result.components = {{"box", detection.box},
-                         {"classification", detection.classification},
-                         {"distribution", detection.distribution}};
-    assigned = assign_yolo_targets(prediction, t.boxes, o.detection);
+    if (share_assignment) {
+      auto evaluation =
+          detail::evaluate_yolo_detection(head, t.boxes, size, o.detection);
+      result.components = {{"box", evaluation.loss.box},
+                           {"classification", evaluation.loss.classification},
+                           {"distribution", evaluation.loss.distribution}};
+      assigned = std::move(evaluation.assignment);
+    } else {
+      auto detection = yolo_detection_loss(head, t.boxes, size, o.detection);
+      result.components = {{"box", detection.box},
+                           {"classification", detection.classification},
+                           {"distribution", detection.distribution}};
+      assigned = assign_yolo_targets(prediction, t.boxes, o.detection);
+    }
   }
   auto positive = assigned.foreground.nonzero();
   const auto norm = assigned.scores.sum().clamp_min(1.);
