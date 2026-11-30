@@ -40,6 +40,9 @@ std::vector<CapabilityRecord> vision_catalog() {
 }
 
 CapabilityRecord describe_binding(const ModelSpec& spec) {
+  if (spec.capture_pose_flow &&
+      (!spec.architecture.starts_with("yolo26") || spec.task != TaskKind::pose))
+    throw InvalidArgument("Pose flow capture requires a YOLO26 pose binding");
   if (spec.num_classes < 1 || spec.num_classes > 10000)
     throw InvalidArgument("Vision class count must be in [1,10000]");
   const auto catalog = vision_catalog();

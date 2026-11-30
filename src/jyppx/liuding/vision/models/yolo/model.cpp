@@ -5,6 +5,7 @@
 // you may not use this file except in compliance with the License.
 
 #include "blocks.hpp"
+#include "pose_flow_graph.hpp"
 
 #include <jyppx/liuding/vision/models/yolo/model.hpp>
 
@@ -83,6 +84,9 @@ std::string VariantSuffix(Variant variant) {
 }
 const GraphSpec& Resolve(const ModelOptions& o) {
   CapacityIndex(o.capacity);
+  if (o.capture_pose_flow &&
+      (o.family != Family::yolo26 || o.task != Task::pose))
+    throw InvalidArgument("Pose flow capture requires a YOLO26 pose model");
   if (o.num_classes < 1 || o.num_classes > 10000 || o.input_channels < 1 ||
       o.input_channels > 16 || o.mask_channels < 1 || o.mask_channels > 256 ||
       o.prototype_channels < 8 || o.prototype_channels > 2048 ||
@@ -252,6 +256,7 @@ struct Prototypes final : torch::nn::Module {
 struct PoseFlow final : torch::nn::Module {
   torch::nn::ModuleList scales{nullptr}, translations{nullptr};
   Tensor mask;
+  detail::PoseFlowGraph graph;
   PoseFlow() {
     scales = register_module("s", torch::nn::ModuleList());
     translations = register_module("t", torch::nn::ModuleList());
@@ -278,7 +283,19 @@ struct PoseFlow final : torch::nn::Module {
       if (p.value().dim() == 2)
         torch::nn::init::xavier_uniform_(p.value(), .01);
   }
-  Tensor log_prob(const Tensor& input) {
+  Tensor log_prob(const Tensor& input, bool capture) {
+    if (capture) {
+      auto compute = [s = scales, t = translations,
+                      m = mask](const Tensor& value) {
+        return Compute(value, s, t, m);
+      };
+      if (auto value = graph.run(input, parameters(), mask, compute))
+        return *value;
+    }
+    return Compute(input, scales, translations, mask);
+  }
+  static Tensor Compute(const Tensor& input, torch::nn::ModuleList scales,
+                        torch::nn::ModuleList translations, Tensor mask) {
     auto z = input.to(torch::kFloat32);
     auto log_det = torch::zeros({z.size(0)}, z.options());
     for (int i = 5; i >= 0; --i) {
@@ -519,6 +536,22 @@ struct ModelImpl::Impl {
 ModelImpl::ModelImpl(const ModelOptions& options)
     : impl_(std::make_unique<Impl>(*this, options)) {}
 ModelImpl::~ModelImpl() = default;
+void ModelImpl::clear_pose_flow_graph() {
+  if (impl_->head && impl_->head->flow) impl_->head->flow->graph.clear();
+}
+void ModelImpl::to(torch::Device device, torch::Dtype dtype,
+                   bool non_blocking) {
+  clear_pose_flow_graph();
+  torch::nn::Module::to(device, dtype, non_blocking);
+}
+void ModelImpl::to(torch::Dtype dtype, bool non_blocking) {
+  clear_pose_flow_graph();
+  torch::nn::Module::to(dtype, non_blocking);
+}
+void ModelImpl::to(torch::Device device, bool non_blocking) {
+  clear_pose_flow_graph();
+  torch::nn::Module::to(device, non_blocking);
+}
 const ModelOptions& ModelImpl::options() const noexcept {
   return impl_->options;
 }
@@ -571,7 +604,12 @@ Tensor ModelImpl::pose_log_probability(const Tensor& residuals) {
       residuals.dim() != 2 || residuals.size(1) != 2 ||
       !residuals.is_floating_point())
     throw InvalidArgument("YOLO26 pose flow requires floating [N,2] residuals");
-  return impl_->head->flow->log_prob(residuals);
+  return impl_->head->flow->log_prob(
+      residuals, options().capture_pose_flow && is_training());
+}
+std::uint64_t ModelImpl::pose_flow_graph_replays() const noexcept {
+  return impl_->head && impl_->head->flow ? impl_->head->flow->graph.replays()
+                                          : 0;
 }
 nn::ModelAdapter create_model(const ModelOptions& options) {
   auto model = std::make_shared<ModelImpl>(options);

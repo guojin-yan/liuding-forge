@@ -34,6 +34,9 @@ struct ModelSpec {
   ///< True scales Q before QK, binds graph/recipe identity and requires
   ///< schema2. False retains the existing post-QK path and canonical recipe
   ///< identity.
+  bool capture_pose_flow = false;
+  ///< Schema2 YOLO26 pose only. Opt-in fixed-shape training graph; default
+  ///< false preserves the existing canonical recipe and resume identity.
 };
 /** @brief Axis-aligned candidate expansion policy, independent of loss gains.
  */

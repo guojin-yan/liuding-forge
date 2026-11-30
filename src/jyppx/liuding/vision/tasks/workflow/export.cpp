@@ -76,6 +76,7 @@ std::string export_vision(const TaskBinding& binding, const RecipeSpec& recipe,
     r.extension.feature_outputs=false;r.extension.feature_projection=0;
     r.extension.activation_recomputation=false;
     r.extension.batched_stem_gradient=false;
+    r.model.capture_pose_flow = false;
     r.extension.tokenizer_merges.clear();r.extension.tokenizer_sha256.clear();
     r.extension.text_encoder_weights.clear();r.extension.text_encoder_sha256.clear();
     auto cloned = bind_task(r);

@@ -2,6 +2,7 @@
 // Product: 六丁炼算 (Liuding Forge)
 // Project alias: JYPPX Training Framework
 // Licensed under the Apache License, Version 2.0.
+#include <jyppx/liuding/core/device.hpp>
 #include <jyppx/liuding/core/runtime.hpp>
 #include <jyppx/liuding/foundation/error.hpp>
 #include <jyppx/liuding/foundation/sha256.hpp>
@@ -674,6 +675,65 @@ int main() try {
           tasks::recipe_identity(criterion_roundtrip))
     throw std::runtime_error("installed YOLO26 criterion roundtrip mismatch");
 #ifdef VISION_CONSUMER_MODELS_YOLO
+  {
+    tasks::RecipeSpec pose_recipe;
+    pose_recipe.training.source = recipe.training.source;
+    pose_recipe.schema_version = 2;
+    pose_recipe.model.architecture = "yolo26n";
+    pose_recipe.model.task = tasks::TaskKind::pose;
+    pose_recipe.model.num_classes = 1;
+    pose_recipe.model.capture_pose_flow = true;
+    const auto restored = tasks::parse_recipe(tasks::recipe_json(pose_recipe),
+                                              std::filesystem::current_path());
+    if (!restored.model.capture_pose_flow ||
+        tasks::recipe_identity(restored) != tasks::recipe_identity(pose_recipe))
+      throw std::runtime_error("installed pose flow recipe mismatch");
+    for (bool gpu : {false, true}) {
+      if (gpu && !jyppx::liuding::cuda_is_available()) continue;
+      const torch::Device device(gpu ? torch::kCUDA : torch::kCPU);
+#if defined(USE_ROCM) && TORCH_VERSION_MAJOR == 2 && TORCH_VERSION_MINOR == 14
+      std::optional<c10::cuda::CUDAStream> stream;
+      std::unique_ptr<c10::cuda::CUDAStreamGuard> stream_guard;
+      if (gpu) {
+        c10::cuda::getCurrentCUDAStream().synchronize();
+        stream = c10::cuda::getStreamFromPool();
+        stream_guard = std::make_unique<c10::cuda::CUDAStreamGuard>(*stream);
+      }
+#endif
+      torch::manual_seed(202612011);
+      auto binding = tasks::bind_task(restored);
+      binding.model->state().to(device);
+      auto model =
+          std::dynamic_pointer_cast<jyppx::liuding::models::yolo::ModelImpl>(
+              binding.model->state().shared_module());
+      if (!model || !model->options().capture_pose_flow)
+        throw std::runtime_error("installed pose flow model mismatch");
+      model->train();
+      const auto tf32 = at::globalContext().allowTF32CuBLAS();
+      at::globalContext().setAllowTF32CuBLAS(false);
+      auto input = torch::linspace(-1., 1., 34)
+                       .view({17, 2})
+                       .to(device)
+                       .requires_grad_(true);
+      model->pose_log_probability(input).sum().backward();
+      if (!input.grad().defined() ||
+          !torch::isfinite(input.grad()).all().item<bool>())
+        throw std::runtime_error("installed pose flow input gradient");
+      for (const auto& item : model->named_parameters())
+        if (item.key().find("flow_model.") != std::string::npos &&
+            (!item.value().grad().defined() ||
+             !torch::isfinite(item.value().grad()).all().item<bool>()))
+          throw std::runtime_error("installed pose flow parameter gradient");
+#if defined(USE_ROCM) && TORCH_VERSION_MAJOR == 2 && TORCH_VERSION_MINOR == 14
+      if (gpu) {
+        stream->synchronize();
+        if (model->pose_flow_graph_replays() != 1)
+          throw std::runtime_error("installed pose flow graph did not replay");
+      }
+#endif
+      at::globalContext().setAllowTF32CuBLAS(tf32);
+    }
+  }
   {
     const auto threshold_binding = tasks::bind_task(criterion_roundtrip);
     if (threshold_binding.yolo.detection.assignment_small_side_threshold != 8.)

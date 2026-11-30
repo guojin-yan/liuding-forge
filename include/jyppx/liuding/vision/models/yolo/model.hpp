@@ -56,6 +56,10 @@ struct ModelOptions {
   ///< Select from the exact reference source; changes rounding and graph
   ///< revision, not parameter topology. Graphs without spatial attention reject
   ///< true. Default preserves the existing post-QK reference and resume math.
+  bool capture_pose_flow = false;
+  ///< Opt-in YOLO26 pose training graph. Eligible ROCm FP32 [17,2] calls
+  ///< require an exclusive non-default current stream; other inputs retain
+  ///< the original flow. No parameter/state topology change.
 };
 
 /** @brief Architecture facts, distinct from pretrained/task qualification. */
@@ -100,6 +104,12 @@ class ModelImpl final : public torch::nn::Module {
  public:
   explicit ModelImpl(const ModelOptions& options = {});
   ~ModelImpl() override;
+  /** @brief Clear training graphs before migrating state; pending backwards
+   * must finish first. */
+  void to(torch::Device device, torch::Dtype dtype,
+          bool non_blocking = false) override;
+  void to(torch::Dtype dtype, bool non_blocking = false) override;
+  void to(torch::Device device, bool non_blocking = false) override;
   /** @brief Floating NCHW, positive H/W divisible by definition.input_divisor.
    */
   std::vector<Tensor> forward(const Tensor& images);
@@ -113,12 +123,15 @@ class ModelImpl final : public torch::nn::Module {
    * invalid.
    */
   Tensor pose_log_probability(const Tensor& residuals);
+  /** @brief Instance forward graph replay count; not checkpoint state. */
+  std::uint64_t pose_flow_graph_replays() const noexcept;
   const ModelOptions& options() const noexcept;
   const ModelDefinition& definition() const noexcept;
 
  private:
   struct Impl;
   std::unique_ptr<Impl> impl_;
+  void clear_pose_flow_graph();
 };
 TORCH_MODULE(Model);
 

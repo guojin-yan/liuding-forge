@@ -434,9 +434,10 @@ RecipeSpec parse_recipe(std::string_view text,
     x.feature_distillation_weight = e.value("feature_distillation_weight", 0.);
   }
   const auto& m = j.at("model");
-  Keys(m, {"architecture", "task", "variant", "num_classes", "keypoints",
-           "keypoint_dimensions", "mask_channels",
-           "rtdetr_max_encoder_elements", "scale_yolo_attention_queries"});
+  Keys(m,
+       {"architecture", "task", "variant", "num_classes", "keypoints",
+        "keypoint_dimensions", "mask_channels", "rtdetr_max_encoder_elements",
+        "scale_yolo_attention_queries", "capture_pose_flow"});
   r.model.architecture = m.at("architecture").get<std::string>();
   r.model.task = parse_task(m.value("task", std::string("detect")));
   r.model.variant = m.value("variant", r.model.variant);
@@ -445,6 +446,11 @@ RecipeSpec parse_recipe(std::string_view text,
   r.model.keypoint_dimensions =
       m.value("keypoint_dimensions", r.model.keypoint_dimensions);
   r.model.mask_channels = m.value("mask_channels", r.model.mask_channels);
+  if (m.contains("capture_pose_flow")) {
+    if (!m["capture_pose_flow"].is_boolean())
+      throw InvalidArgument("Pose flow capture must be boolean");
+    r.model.capture_pose_flow = m["capture_pose_flow"].get<bool>();
+  }
   if (m.contains("scale_yolo_attention_queries")) {
     if (!m["scale_yolo_attention_queries"].is_boolean())
       throw InvalidArgument("YOLO query scaling must be boolean");
@@ -966,6 +972,11 @@ void check_recipe(const RecipeSpec& r) {
       r.model.mask_channels > 256 ||
       (r.model.keypoint_dimensions != 2 && r.model.keypoint_dimensions != 3))
     throw InvalidArgument("Invalid model/task recipe");
+  if (r.model.capture_pose_flow &&
+      (r.schema_version < 2 || !r.model.architecture.starts_with("yolo26") ||
+       r.model.task != TaskKind::pose))
+    throw InvalidArgument(
+        "Pose flow capture requires a YOLO26 pose schema2 recipe");
   if (r.model.scale_yolo_attention_queries &&
       (r.schema_version < 2 || (!r.model.architecture.starts_with("yolo11") &&
                                 !r.model.architecture.starts_with("yolo26"))))
@@ -1519,6 +1530,7 @@ std::string recipe_json(const RecipeSpec& r) {
         r.model.rtdetr_max_encoder_elements;
   if (r.model.scale_yolo_attention_queries)
     j["model"]["scale_yolo_attention_queries"] = true;
+  if (r.model.capture_pose_flow) j["model"]["capture_pose_flow"] = true;
   if (r.segmentation_loss == SegmentationLossProfile::positive_area_bce_dice)
     j["segmentation_loss"] = "positive-area-bce-dice";
   if (r.segmentation_targets == SegmentationTargetProjection::opencv_overlap)

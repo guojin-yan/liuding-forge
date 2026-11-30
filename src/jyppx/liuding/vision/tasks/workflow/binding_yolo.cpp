@@ -41,6 +41,7 @@ y::ModelOptions Options(const ModelSpec& s) {
   o.keypoint_dimensions = s.keypoint_dimensions;
   o.mask_channels = s.mask_channels;
   o.scale_attention_queries = s.scale_yolo_attention_queries;
+  o.capture_pose_flow = s.capture_pose_flow;
   return o;
 }
 std::string Name(const y::ModelOptions& o) {

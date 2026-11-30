@@ -406,8 +406,8 @@ TrainResult train_vision(const TrainRequest& request) {
         "Training needs a new or empty output directory, including resume");
   if (request.stop.stop_requested())
     throw Cancelled("Vision training cancelled before initialization");
-  detail::MuSgdWorkflowStream direction_stream(r.musgd_capture_directions,
-                                               r.device);
+  detail::MuSgdWorkflowStream direction_stream(
+      r.musgd_capture_directions || r.model.capture_pose_flow, r.device);
   auto source = Read(r, request.stop, request.phase_observer);
   r.data.size_divisor =
       static_cast<std::uint32_t>(describe_binding(r.model).input_divisor);

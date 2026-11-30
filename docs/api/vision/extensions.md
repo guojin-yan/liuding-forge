@@ -4,6 +4,10 @@
 
 ## 模型选择
 
+YOLO26 姿态模型可通过 `ModelOptions::capture_pose_flow` 或 schema2 配方的 `model.capture_pose_flow` 显式复用训练 flow 执行图，默认关闭。当前仅对兼容清单中的 ROCm 2.14 开发组合、FP32 `[17,2]` 残差和全部可训练的原生 flow 参数启用；CPU、NVIDIA、其他 LibTorch 版本、autocast、严格确定性、评估、no-grad、追踪、其他形状和默认流保留原计算。公共训练流程持有独占的非默认流，直接调用模型时由调用者管理该流。开启项参与配方与恢复身份，关闭时保持既有身份；不改变参数或缓冲布局，也不表示官方任务质量已经一致。
+
+图准备保留一组前向/反向拓扑，检查驻留 reservation 增量至多 128 MiB；这不是总显存、主存或后端工作区硬上限。`pose_flow_graph_replays()` 只统计该模型实例的前向回放，不写检查点。输出和反向梯度由各调用独立持有；高阶反向重算原 flow。输入、参数和 mask 保留原 version 检查。调用、模型迁移、恢复、销毁及全局数学策略修改须串行；迁移前必须完成待反向图，模型迁移会清理缓存。改变 stream、参数存储或数学策略时重新准备；待反向图尚在使用旧缓存时拒绝更换。禁止嵌套外层图捕获，外层图销毁后可恢复。准备或捕获失败会在训练参数及其 `.grad` 修改前抛错。
+
 含空间注意力的 YOLO11/YOLO26 可通过 `ModelOptions::scale_attention_queries`，或 schema2 配方中的 `model.scale_yolo_attention_queries`，显式选择 QK 乘法之前的 Q 缩放。默认 `false` 保留既有的乘后分数缩放及图 v4；`true` 使用图 v5，对应 Ultralytics 8.4.177 的 `Attention.forward`。两种顺序会产生不同的浮点舍入，应依据固定的官方源码选择；候选边长策略和损失系数不会隐式选择注意力策略。开启项参与图、配方及恢复身份，跨策略使用权重初始化开始新训练；省略或显式 `false` 保留原配方身份。没有空间注意力的图和 schema1 配方拒绝开启。参数与缓冲布局保持不变；局部数值对照不代表完整任务精度或训练速度已达标。
 
 RT-DETR 可在 recipe 的 `model.rtdetr_max_encoder_elements` 显式设置编码器每次分配的元素上限，默认 `16777216`，范围 `1..1073741824`；直接构造模型时对应 `RtDetrOptions::max_encoder_elements`。增大额度允许更大的 batch，并增加可能的内存和显存需求；它不改变模型参数或训练数学行为。非默认额度纳入训练和恢复身份，其余模型拒绝非默认设置。
