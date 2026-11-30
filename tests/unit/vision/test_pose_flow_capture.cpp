@@ -252,17 +252,46 @@ TEST(PoseFlowCapture, DeviceInputAndMaskVersions) {
   const torch::Device device(torch::kCUDA, 0);
   t::detail::MuSgdWorkflowStream stream(true, device);
   for (bool change_mask : {false, true}) {
-    auto model = Model(true, device);
-    auto input = Input(device);
+    SCOPED_TRACE(change_mask);
+    auto native = Model(false, device), model = Model(true, device);
+    auto control_input = Input(device), input = Input(device);
+    auto control = native->pose_log_probability(control_input);
     auto value = model->pose_log_probability(input);
     {
       torch::NoGradGuard guard;
-      if (change_mask)
+      if (change_mask) {
+        Mask(native).add_(.001);
         Mask(model).add_(.001);
-      else
+      } else {
+        control_input.add_(.001);
         input.add_(.001);
+      }
     }
-    EXPECT_THROW(value.sum().backward(), std::exception);
+    bool native_rejected = false, candidate_rejected = false;
+    try {
+      control.sum().backward();
+    } catch (const std::exception&) {
+      native_rejected = true;
+    }
+    try {
+      value.sum().backward();
+    } catch (const std::exception&) {
+      candidate_rejected = true;
+    }
+    if (model->pose_flow_graph_replays() != 0) {
+      EXPECT_TRUE(candidate_rejected);
+    } else {
+      // Native autograd may save a copied/derived value rather than the
+      // original input/mask. A fallback preserves that backend's behavior.
+      EXPECT_EQ(candidate_rejected, native_rejected);
+      if (!candidate_rejected && !native_rejected) {
+        Equal({input.grad()}, {control_input.grad()});
+        const auto actual = FlowParameters(model),
+                   expected = FlowParameters(native);
+        for (std::size_t i = 0; i < actual.size(); ++i)
+          Equal({actual[i].grad()}, {expected[i].grad()});
+      }
+    }
   }
 }
 TEST(PoseFlowCapture, DeviceEvalAutocastAndStrictFallback) {
