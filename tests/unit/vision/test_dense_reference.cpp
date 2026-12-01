@@ -185,7 +185,9 @@ TEST(DenseReference, NeckInitializationAndOptions) {
           const auto fan = conv->weight.size(1) * conv->weight.size(2) *
                            conv->weight.size(3);
           const double maximum = conv->weight.abs().max().item<double>();
-          EXPECT_LE(maximum, std::sqrt(3. / fan));
+          // uniform_ represents its endpoints in the FP32 parameter dtype.
+          const double bound = static_cast<float>(std::sqrt(3. / fan));
+          EXPECT_LE(maximum, bound);
           EXPECT_GT(maximum, 1. / std::sqrt(double(fan)));
         }
       }
