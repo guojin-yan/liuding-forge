@@ -40,7 +40,8 @@ Tensor ResNetStem(const Tensor& input, const ResNetOptions& options,
 }
 class BasicBlock final : public torch::nn::Module {
  public:
-  BasicBlock(std::int64_t in, std::int64_t out, std::int64_t stride) {
+  BasicBlock(std::int64_t in, std::int64_t out, std::int64_t stride,
+             bool main_path_first) : main_path_first_(main_path_first) {
     conv1 = register_module("conv1", Conv(in, out, 3, stride));
     bn1 = register_module("bn1", torch::nn::BatchNorm2d(out));
     conv2 = register_module("conv2", Conv(out, out, 3));
@@ -51,19 +52,27 @@ class BasicBlock final : public torch::nn::Module {
                                               torch::nn::BatchNorm2d(out)));
   }
   Tensor forward(const Tensor& input) {
-    auto residual = downsample ? downsample->forward(input) : input;
+    Tensor residual;
+    if (!main_path_first_)
+      residual = downsample ? downsample->forward(input) : input;
     auto output = torch::relu(bn1(conv1(input)));
     output = bn2(conv2(output));
+    if (main_path_first_)
+      residual = downsample ? downsample->forward(input) : input;
     return torch::relu(output + residual);
   }
   torch::nn::Conv2d conv1{nullptr}, conv2{nullptr};
   torch::nn::BatchNorm2d bn1{nullptr}, bn2{nullptr};
   torch::nn::Sequential downsample{nullptr};
+
+ private:
+  bool main_path_first_;  ///< Fixed node creation and branch accumulation order.
 };
 class Bottleneck final : public torch::nn::Module {
  public:
   Bottleneck(std::int64_t in, std::int64_t planes, std::int64_t stride,
-             std::int64_t groups, std::int64_t base_width, std::int64_t dilation=1) {
+             std::int64_t groups, std::int64_t base_width, std::int64_t dilation,
+             bool main_path_first) : main_path_first_(main_path_first) {
     const auto width = planes * base_width / 64 * groups;
     conv1 = register_module("conv1", Conv(in, width, 1));
     bn1 = register_module("bn1", torch::nn::BatchNorm2d(width));
@@ -79,29 +88,38 @@ class Bottleneck final : public torch::nn::Module {
                                 torch::nn::BatchNorm2d(planes * 4)));
   }
   Tensor forward(const Tensor& input) {
-    auto residual = downsample ? downsample->forward(input) : input;
+    Tensor residual;
+    if (!main_path_first_)
+      residual = downsample ? downsample->forward(input) : input;
     auto output = torch::relu(bn1(conv1(input)));
     output = torch::relu(bn2(conv2(output)));
     output = bn3(conv3(output));
+    if (main_path_first_)
+      residual = downsample ? downsample->forward(input) : input;
     return torch::relu(output + residual);
   }
   torch::nn::Conv2d conv1{nullptr}, conv2{nullptr}, conv3{nullptr};
   torch::nn::BatchNorm2d bn1{nullptr}, bn2{nullptr}, bn3{nullptr};
   torch::nn::Sequential downsample{nullptr};
+
+ private:
+  bool main_path_first_;  ///< Fixed node creation and branch accumulation order.
 };
 torch::nn::Sequential Stage(bool bottleneck, std::int64_t& input,
                             std::int64_t planes, std::int64_t count,
                             std::int64_t stride, std::int64_t groups = 1,
-                            std::int64_t base_width = 64, std::int64_t dilation=1, std::int64_t previous_dilation=1) {
+                            std::int64_t base_width = 64, std::int64_t dilation=1, std::int64_t previous_dilation=1,
+                            bool main_path_first=false) {
   torch::nn::Sequential result;
   for (std::int64_t i = 0; i < count; ++i) {
     const auto block_stride = i == 0 ? stride : 1;
     if (bottleneck)
       result->push_back(std::make_shared<Bottleneck>(
-          input, planes, block_stride, groups, base_width, i==0?previous_dilation:dilation));
+          input, planes, block_stride, groups, base_width,
+          i==0?previous_dilation:dilation, main_path_first));
     else
       result->push_back(
-          std::make_shared<BasicBlock>(input, planes, block_stride));
+          std::make_shared<BasicBlock>(input, planes, block_stride, main_path_first));
     input = planes * (bottleneck ? 4 : 1);
   }
   return result;
@@ -282,7 +300,8 @@ ResNetImpl::ResNetImpl(ResNetVariant variant, ResNetOptions options)
     std::int64_t input = 64;
     layer1_ = register_module(
         "layer1",
-        Stage(bottleneck, input, 64, schedule[0], 1, groups, base_width));
+        Stage(bottleneck, input, 64, schedule[0], 1, groups, base_width, 1, 1,
+              options_.main_path_first));
     std::int64_t dilation=1;
     std::array<torch::nn::Sequential*,3> stages{&layer2_,&layer3_,&layer4_};
     for(std::size_t i=0;i<3;++i) {
@@ -292,7 +311,8 @@ ResNetImpl::ResNetImpl(ResNetVariant variant, ResNetOptions options)
         dilation*=stride;stride=1;
       }
       *stages[i]=register_module("layer"+std::to_string(i+2),
-        Stage(bottleneck,input,128LL<<i,schedule[i+1],stride,groups,base_width,dilation,previous));
+        Stage(bottleneck,input,128LL<<i,schedule[i+1],stride,groups,base_width,
+              dilation,previous,options_.main_path_first));
     }
     embedding_dimension_ = input;
     if (options.num_classes > 0)

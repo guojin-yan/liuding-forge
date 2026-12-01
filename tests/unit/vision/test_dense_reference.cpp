@@ -138,6 +138,11 @@ TEST(DenseReference, NeckInitializationAndOptions) {
     o.kind = fcos ? ex::DenseDetectorKind::fcos_tv_train
                   : ex::DenseDetectorKind::retinanet_tv_train;
     ex::DenseDetector model(o);
+    EXPECT_TRUE(model->options().pyramid.resnet_main_path_first);
+    auto backbone = std::dynamic_pointer_cast<models::ResNetImpl>(
+        model->named_modules()["backbone.backbone"]);
+    ASSERT_TRUE(backbone);
+    EXPECT_TRUE(backbone->options().main_path_first);
     I neck = 0;
     for (const auto& child : model->named_modules())
       if (child.key().starts_with("backbone.lateral.") ||
@@ -164,6 +169,26 @@ TEST(DenseReference, NeckInitializationAndOptions) {
   ex::DenseDetectorOptions o;
   o.kind = static_cast<ex::DenseDetectorKind>(99);
   EXPECT_THROW((void)ex::DenseDetector(o), InvalidArgument);
+}
+TEST(DenseReference, ResidualOrderDefaultsAndValidation) {
+  EXPECT_FALSE(models::ResNetOptions{}.main_path_first);
+  EXPECT_FALSE(ex::PyramidOptions{}.resnet_main_path_first);
+  for (auto kind : {ex::DenseDetectorKind::fcos,
+                    ex::DenseDetectorKind::retinanet_v1}) {
+    ex::DenseDetectorOptions options;
+    options.kind = kind;
+    ex::DenseDetector model(options);
+    auto backbone = std::dynamic_pointer_cast<models::ResNetImpl>(
+        model->named_modules()["backbone.backbone"]);
+    ASSERT_TRUE(backbone);
+    EXPECT_FALSE(backbone->options().main_path_first);
+  }
+  for (const auto* name : {"swin_tiny_patch4_window7_224", "vit_adapter_tiny"}) {
+    ex::PyramidOptions options;
+    options.backbone = name;
+    options.resnet_main_path_first = true;
+    EXPECT_THROW((void)ex::FeaturePyramid(options), InvalidArgument);
+  }
 }
 TEST(DenseReference, RejectsMalformedCountsBudgetsAndPrecision) {
   auto c = Fixture().at("cases").at(1);
@@ -233,7 +258,7 @@ TEST(DenseReference, CatalogAndRecipeIdentity) {
     r.model.num_classes = 3;
     r.training.source = "__dense_reference_fixture__";
     auto capability = t::describe_binding(r.model);
-    EXPECT_EQ(capability.revision, "torchvision-b7d540b/dense-fp32-train-v1");
+    EXPECT_EQ(capability.revision, "torchvision-b7d540b/dense-fp32-train-v2");
     EXPECT_FALSE(capability.reference_qualified);
     EXPECT_FALSE(capability.quality_qualified);
     auto parsed =

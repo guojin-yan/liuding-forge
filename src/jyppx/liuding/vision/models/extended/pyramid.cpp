@@ -39,8 +39,9 @@ struct FeaturePyramidImpl::Impl{
   torch::nn::ModuleList lateral{nullptr},smooth{nullptr},fusion{nullptr};
   torch::nn::Conv2d p6{nullptr},p7{nullptr};
   Impl(FeaturePyramidImpl& owner,PyramidOptions options):o(std::move(options)),backbone([&]{
+    if(o.resnet_main_path_first&&o.backbone!="resnet18"&&o.backbone!="resnet34"&&o.backbone!="resnet50"&&o.backbone!="resnet101"&&o.backbone!="resnext50_32x4d")throw InvalidArgument("Main-path-first pyramid requires a ResNet backbone");
     if(o.backbone=="vit_adapter_tiny")return adapt(ViTAdapter());
-    ModelOptions m;m.swin.dynamic_image_size=m.vit.dynamic_image_size=true;
+    ModelOptions m;m.swin.dynamic_image_size=m.vit.dynamic_image_size=true;m.resnet.main_path_first=o.resnet_main_path_first;
     return create_feature_extractor(o.backbone,m);}()){
     if(o.channels<32||o.channels>1024||o.channels%32||o.repeats<1||o.repeats>8)throw InvalidArgument("Invalid pyramid width/repeats");
     ModelOptions m;m.swin.dynamic_image_size=m.vit.dynamic_image_size=true;if(o.backbone=="vit_adapter_tiny"){for(I i=0;i<4;++i)spec.outputs.push_back({"c"+std::to_string(i+1),FeatureLayout::nchw,192,4LL<<i,0});}

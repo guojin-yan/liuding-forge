@@ -21,7 +21,7 @@ void catalog_extended(std::vector<CapabilityRecord>& entries){
   auto add=[&](std::string name,TaskKind task,std::string revision,std::string contract="objects/v1"){
     CapabilityRecord c;c.architecture=std::move(name);c.revision=std::move(revision);c.task=task;c.variant="p5";c.component="models_vision";c.output_contract=std::move(contract);entries.push_back(std::move(c));};
   for(auto name:{"fcos_resnet50_fpn","retinanet_resnet50_fpn"})add(name,TaskKind::detect,"torchvision-v0.24.0/native-unqualified-v1");
-  for(auto name:{"fcos_resnet50_fpn_tv_train","retinanet_resnet50_fpn_tv_train"})add(name,TaskKind::detect,"torchvision-b7d540b/dense-fp32-train-v1");
+  for(auto name:{"fcos_resnet50_fpn_tv_train","retinanet_resnet50_fpn_tv_train"})add(name,TaskKind::detect,"torchvision-b7d540b/dense-fp32-train-v2");
   for(auto name:{"fcos_swin_tiny_fpn","fcos_swin_tiny_bifpn","fcos_resnet50_bifpn","fcos_resnet50_bifpn_softmax","fcos_convnext_tiny_bifpn","fcos_vit_tiny_token_pyramid","fcos_vit_adapter_tiny_fpn"})add(name,TaskKind::detect,"native-feature-composition/v1");
   for(auto name:{"rtdetr_resnet18_vd","rtdetr_resnet50_vd"}){add(name,TaskKind::detect,"rtdetr-v1/native-unqualified-v1","rtdetr_queries/v1");entries.back().end_to_end=true;entries.back().minimum_input_size=256;}
   add("rtdetr_resnet18_vd_coco72",TaskKind::detect,"rtdetr-r18-coco72/native-v1","rtdetr_queries/v1");entries.back().end_to_end=true;entries.back().minimum_input_size=256;

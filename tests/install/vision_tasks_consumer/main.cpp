@@ -137,6 +137,8 @@ int main() try {
                           : ex::DenseDetectorKind::retinanet_tv_train;
       options.num_classes = 3;
       ex::DenseDetector model(options);
+      if (!model->options().pyramid.resnet_main_path_first)
+        throw std::runtime_error("installed dense reference residual order missing");
       const auto raw = model->forward(torch::randn({2, 3, 64, 64}));
       const auto loss = tasks::dense_detection_loss(
           raw, torch::tensor({0.f, 0.f, 0.f, 0.f, 60.f, 60.f}).view({1, 6}),

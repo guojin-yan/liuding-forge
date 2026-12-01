@@ -37,7 +37,7 @@ RT-DETR 的 `RtDetrOptions::batched_stem_gradient` 默认关闭，schema2 检测
 
 FCOS 与 RetinaNet 的既有绑定身份为 `torchvision-v0.24.0/native-unqualified-v1`。FCOS 使用半 stride 偏移的网格中心；两者的网格间距使用名义 stride。RetinaNet 的 P6 接收 C5，回归损失为 Smooth L1，anchor 尺度与坐标取整也采用原生定义。这些定义会影响目标分配和训练结果，不能将模型名称视为 torchvision 对应工厂的结构、损失或官方权重兼容承诺；官方速度与精度对照需要先核对完整训练数学行为。
 
-`*_tv_train` 是独立的 FP32 训练预览配置，参考 torchvision 源码提交 `b7d540b22fab0df4673898fb0aec2fc6954cddac`。两者限定 ResNet50、256 通道 FPN、P5→P6，采用按实际图像/特征网格计算的整数间距及官方 base anchor 取整；FPN 的 lateral、smooth、P6/P7 使用 Kaiming uniform（a=1）与零 bias。FCOS 采用全 batch 正样本归一化的 focal/GIoU/centerness；RetinaNet 采用低质量匹配和逐图归一化的 focal/L1。直接 C++ 调用分别选择 `DenseDetectorKind` 和 `DenseDetectionCriterion` 的 `fcos_tv_train` 或 `retinanet_tv_train`。当前拒绝混合精度和 ONNX 导出；默认初始化分布对齐不保证跨语言相同 seed 的逐值初态。架构名称参与配方及恢复身份，从旧配置切换时须开始新训练。共同归一化输入下的数学对照不代表完整官方图像处理、类别语义、预训练权重、完整训练配方或 AP 资格。
+`*_tv_train` 是独立的 FP32 训练预览配置，参考 torchvision 源码提交 `b7d540b22fab0df4673898fb0aec2fc6954cddac`。两者限定 ResNet50、256 通道 FPN、P5→P6，采用按实际图像/特征网格计算的整数间距及官方 base anchor 取整；FPN 的 lateral、smooth、P6/P7 使用 Kaiming uniform（a=1）与零 bias。参考配置使用 ResNet 主分支先于下采样分支的执行顺序，以对齐反向梯度累加；训练数值身份为 `torchvision-b7d540b/dense-fp32-train-v2`，旧 v1 检查点需通过权重初始化开始新训练。FCOS 采用全 batch 正样本归一化的 focal/GIoU/centerness；RetinaNet 采用低质量匹配和逐图归一化的 focal/L1。直接 C++ 调用分别选择 `DenseDetectorKind` 和 `DenseDetectionCriterion` 的 `fcos_tv_train` 或 `retinanet_tv_train`。当前拒绝混合精度和 ONNX 导出；默认初始化分布对齐不保证跨语言相同 seed 的逐值初态。架构名称参与配方及恢复身份，从旧配置切换时须开始新训练。共同归一化输入下的数学对照不代表完整官方图像处理、类别语义、预训练权重、完整训练配方或 AP 资格。
 
 `catalog` 是实际已安装组合的完整入口；不接受任意骨干/neck/head 的笛卡尔积。VGG16 的 4096 维全连接层单模型参数超过 500 MiB，应预留相应内存。RT-DETR 的资源上限还约束输入 token 数与目标数量。
 

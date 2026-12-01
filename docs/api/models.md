@@ -93,6 +93,8 @@ DINOv3 ViT 的 token 顺序为 CLS、四个 extra/storage token、patch token；
 
 `transformer_encoder` 接收已嵌入的 `[batch, sequence, model_dimension]` 浮点特征，返回相同形状。可选 `attention_mask` 是 `[S,S]` bool，`padding_mask` 是 `[N,S]` bool，`true` 分别表示屏蔽注意力边或忽略 key。调用方提供位置与因果语义；全屏蔽行保持 LibTorch 后端行为，可能产生 NaN。
 
+`ResNetOptions::main_path_first` 显式选择先计算主分支、后计算下采样分支；默认关闭。它保持前向公式和状态布局，但改变反向梯度的浮点累加顺序。使用该选项时，调用方需将执行顺序纳入训练和恢复身份；FCOS/RetinaNet 的 `*_tv_train` 配置已自动启用并绑定独立身份。
+
 ## 统一特征提取
 
 `create_feature_extractor()` 覆盖注册表中的 33 个视觉变体。`model_info(name).features` 和 `feature_input` 描述默认配置；`model_feature_spec(name, options)` 无需构造模型即可查询当前配置的输出名称、布局、通道数、步幅和输入规则。MobileNetV3 宽度与 ViT/Swin 动态尺寸选项会反映在查询结果和提取器的 schema 中。元数据不代表每种容量都已通过设备和资源验收；通用 `transformer_encoder` 不提供图像特征入口。

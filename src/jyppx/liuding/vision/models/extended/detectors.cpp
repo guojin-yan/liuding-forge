@@ -41,6 +41,7 @@ DenseDetectorImpl::DenseDetectorImpl(DenseDetectorOptions o):options_(std::move(
   if(options_.kind!=DenseDetectorKind::fcos&&options_.kind!=DenseDetectorKind::retinanet_v1&&!Reference(options_.kind))throw InvalidArgument("Unknown dense detector kind");
   if(Reference(options_.kind)&&(options_.pyramid.backbone!="resnet50"||options_.pyramid.kind!=PyramidKind::fpn||c!=256||!options_.pyramid.extra_from_p5))throw InvalidArgument("Dense tv_train requires ResNet50, 256-channel FPN and P5 extras");
   if(options_.num_classes<1||options_.num_classes>10000||options_.max_anchors<1||options_.max_anchors>1048576)throw InvalidArgument("Invalid dense detector options");
+  if(Reference(options_.kind))options_.pyramid.resnet_main_path_first=true;
   pyramid_=register_module("backbone",FeaturePyramid(options_.pyramid));
   cls_tower_=register_module("classification_tower",torch::nn::Sequential());box_tower_=register_module("regression_tower",torch::nn::Sequential());
   for(I i=0;i<4;++i)for(auto* tower:{&cls_tower_,&box_tower_}){

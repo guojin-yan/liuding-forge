@@ -326,6 +326,15 @@ int main() {
     Require(
         dino_output.value.toTensor().sizes() == torch::IntArrayRef({1, 384}),
         "installed-dinov2-adapter");
+    jyppx::liuding::models::ResNetOptions reference_order;
+    reference_order.num_classes = 4;
+    reference_order.main_path_first = true;
+    auto reference_resnet = jyppx::liuding::models::resnet18(reference_order);
+    reference_resnet->eval();
+    Require(reference_resnet->options().main_path_first &&
+                reference_resnet->forward(images).sizes() ==
+                    torch::IntArrayRef({1, 4}),
+            "installed-resnet-main-path-first");
     const auto weights = jyppx::liuding::models::available_weights("resnet18");
     Require(
         weights.size() == 1U &&

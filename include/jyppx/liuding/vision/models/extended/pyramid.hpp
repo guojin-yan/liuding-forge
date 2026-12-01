@@ -18,6 +18,7 @@ struct PyramidOptions {
   std::int64_t repeats=3;
   bool softmax_fusion=false;  ///< Independent normalized softmax variant.
   bool extra_from_p5=true;  ///< Legacy native RetinaNet binding selects C5.
+  bool resnet_main_path_first=false;  ///< Explicit ResNet branch/autograd order; other backbones reject it.
 };
 /** @brief Owns one registry backbone; returns P3..P7 at strides 8..128.
  * NTC conversion uses explicit input H/W, declared stride and prefix count.

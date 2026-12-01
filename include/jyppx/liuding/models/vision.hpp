@@ -34,6 +34,7 @@ struct ResNetOptions {
   std::array<bool,3> replace_stride_with_dilation{false,false,false};
   ///< Bottleneck stages 2/3/4 can retain resolution with atrous convolution.
   bool zero_init_residual = false;  ///< Zero final residual BN scale.
+  bool main_path_first = false;  ///< Compute main path before downsample, matching torchvision autograd order.
 };
 /** @brief Trainable torchvision-style ResNet18/34/50/101 and ResNeXt50. */
 class ResNetImpl final : public torch::nn::Module {
