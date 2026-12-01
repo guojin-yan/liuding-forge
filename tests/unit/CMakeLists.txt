@@ -1316,6 +1316,14 @@ if(TARGET jyppx::liuding::telemetry_http)
 endif()
 
 if(TARGET jyppx::liuding::models_vision AND TARGET jyppx::liuding::vision_tasks)
+    jyppx_add_gtest(jyppx_test_dense_reference
+        LINK_TARGET jyppx::liuding::vision_tasks
+        vision/test_dense_reference.cpp
+        ENVIRONMENT "TORCH_BLAS_PREFER_HIPBLASLT=0")
+    target_link_libraries(jyppx_test_dense_reference PRIVATE
+        jyppx::liuding::models_vision nlohmann_json::nlohmann_json)
+    target_compile_definitions(jyppx_test_dense_reference PRIVATE
+        "JYPPX_DENSE_REFERENCE_FIXTURE=\"${CMAKE_CURRENT_SOURCE_DIR}/vision/reference/dense_training.json\"")
     add_executable(jyppx_test_vision_extension_probe EXCLUDE_FROM_ALL vision/extension_probe.cpp)
     set_target_properties(jyppx_test_vision_extension_probe PROPERTIES
         OUTPUT_NAME liuding-forge-test-vision-extension-probe)

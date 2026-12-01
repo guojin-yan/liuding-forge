@@ -36,6 +36,8 @@
 #endif
 #ifdef VISION_CONSUMER_MODELS_VISION
 #include <jyppx/liuding/vision/models/extended/pyramid.hpp>
+#include <jyppx/liuding/vision/models/extended/detectors.hpp>
+#include <jyppx/liuding/vision/tasks/dense_detection.hpp>
 #include <jyppx/liuding/vision/models/extended/rtdetr.hpp>
 #endif
 #include <torch/version.h>
@@ -127,6 +129,32 @@ int main() try {
   }
 #endif
 #ifdef VISION_CONSUMER_MODELS_VISION
+  {
+    namespace ex = jyppx::liuding::models::extended;
+    for (bool fcos : {true, false}) {
+      ex::DenseDetectorOptions options;
+      options.kind = fcos ? ex::DenseDetectorKind::fcos_tv_train
+                          : ex::DenseDetectorKind::retinanet_tv_train;
+      options.num_classes = 3;
+      ex::DenseDetector model(options);
+      const auto raw = model->forward(torch::randn({2, 3, 64, 64}));
+      const auto loss = tasks::dense_detection_loss(
+          raw, torch::tensor({0.f, 0.f, 0.f, 0.f, 60.f, 60.f}).view({1, 6}),
+          {.kind = fcos ? tasks::DenseDetectionCriterion::fcos_tv_train
+                        : tasks::DenseDetectionCriterion::retinanet_tv_train,
+           .num_classes = 3});
+      loss.total.backward();
+      const auto parameter = model->named_parameters()["class_logits.weight"];
+      if (!parameter.grad().defined() ||
+          !torch::isfinite(parameter.grad()).all().item<bool>())
+        throw std::runtime_error("installed dense reference criterion failed");
+      const auto before = parameter.detach().clone();
+      torch::optim::SGD optimizer(model->parameters(), torch::optim::SGDOptions(.001));
+      optimizer.step();
+      if (torch::equal(before, parameter))
+        throw std::runtime_error("installed dense reference update missing");
+    }
+  }
   {
     namespace ex = jyppx::liuding::models::extended;
     const auto check_encoder_recomputation = [](const torch::Device& device) {

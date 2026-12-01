@@ -9,6 +9,7 @@
 #include <jyppx/liuding/vision/ops/roi.hpp>
 #include <torch/torch.h>
 #include <cmath>
+#include "dense_reference_math.hpp"
 namespace jyppx::liuding::vision::tasks {
 namespace {
 using I=std::int64_t;
@@ -36,7 +37,20 @@ void Check(std::span<const Tensor> x,const Tensor& targets,const DenseDetectionL
 }
 }
 TaskLoss dense_detection_loss(std::span<const Tensor> x,const Tensor& targets,const DenseDetectionLossOptions& o){
-  Check(x,targets,o);bool fcos=o.kind==DenseDetectionCriterion::fcos,ssd=o.kind==DenseDetectionCriterion::ssd;
+  if(o.kind!=DenseDetectionCriterion::fcos&&o.kind!=DenseDetectionCriterion::retinanet_v1&&o.kind!=DenseDetectionCriterion::ssd&&o.kind!=DenseDetectionCriterion::fcos_tv_train&&o.kind!=DenseDetectionCriterion::retinanet_tv_train)throw InvalidArgument("Unknown dense detection criterion");
+  Check(x,targets,o);
+  if(o.kind==DenseDetectionCriterion::fcos_tv_train||o.kind==DenseDetectionCriterion::retinanet_tv_train){
+    bool fcos=o.kind==DenseDetectionCriterion::fcos_tv_train;
+    if(x[0].scalar_type()!=torch::kFloat32||x[1].scalar_type()!=torch::kFloat32||x[2].scalar_type()!=torch::kFloat32||x[3].scalar_type()!=torch::kFloat32||targets.scalar_type()!=torch::kFloat32||
+       x[2].sizes()!=torch::IntArrayRef({x[0].size(0),x[0].size(1),fcos?1:0})||x[4].scalar_type()!=torch::kInt64||x[4].dim()!=1||x[4].numel()!=5||x[0].size(1)<1)
+      throw InvalidArgument("Dense tv_train FP32 raw/count contract mismatch");
+    auto counts=x[4].to(torch::kCPU).contiguous();const auto* values=counts.const_data_ptr<I>();I remaining=x[0].size(1);
+    for(I i=0;i<5;++i){if(values[i]<=0||values[i]>remaining)throw InvalidArgument("Dense tv_train level counts invalid");remaining-=values[i];}
+    if(remaining||!(x[3].slice(1,2,4)>x[3].slice(1,0,2)).all().item<bool>()||(fcos&&(x[1]<0).any().item<bool>()))throw InvalidArgument("Dense tv_train anchor/regression contract mismatch");
+    auto result=reference_math::Loss(x,targets,fcos,o);
+    return {result.total,{{"class",result.classification},{"box",result.regression},{"centerness",result.centerness}}};
+  }
+  bool fcos=o.kind==DenseDetectionCriterion::fcos,ssd=o.kind==DenseDetectionCriterion::ssd;
   auto logits=x[0].to(torch::kFloat32),reg=x[1].to(torch::kFloat32),anchors=x[3].to(torch::kFloat32);
   if(fcos&&(x[2].sizes()!=torch::IntArrayRef({logits.size(0),logits.size(1),1})))throw InvalidArgument("FCOS centerness shape mismatch");
   auto cls_loss=logits.sum()*0,box_loss=reg.sum()*0,ctr_loss=fcos?x[2].sum()*0:reg.sum()*0;I positives=0;
@@ -96,7 +110,7 @@ training::StepFunction make_dense_detection_step(DenseDetectionLossOptions o){re
   out.loss=loss.total;out.prediction=std::move(prediction);out.sample_count=in.invocation.positional[0].toTensor().size(0);return out;};}
 std::vector<ImageResult> decode_dense_detection(std::span<const Tensor> x,std::array<I,2> size,DenseDetectionCriterion kind,const ResultOptions& o){
   if(x.size()!=5)throw InvalidArgument("Dense detector decoder requires five raw tensors");torch::NoGradGuard guard;std::vector<Tensor> boxes;
-  bool fcos=kind==DenseDetectionCriterion::fcos,ssd=kind==DenseDetectionCriterion::ssd;
+  bool fcos=kind==DenseDetectionCriterion::fcos||kind==DenseDetectionCriterion::fcos_tv_train,ssd=kind==DenseDetectionCriterion::ssd;
   for(I b=0;b<x[0].size(0);++b)boxes.push_back(ssd?vision_ops::decode_box_deltas(x[3],x[1][b],{10,10,5,5}):Boxes(x[3],x[1][b],fcos));
   auto scores=ssd?x[0].softmax(2).slice(2,1):x[0].sigmoid();if(fcos)scores=(scores*x[2].sigmoid()).sqrt();
   return decode_detection_results({.boxes=torch::stack(boxes),.class_scores=scores},size,o);

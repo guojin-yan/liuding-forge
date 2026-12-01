@@ -21,6 +21,7 @@ void catalog_extended(std::vector<CapabilityRecord>& entries){
   auto add=[&](std::string name,TaskKind task,std::string revision,std::string contract="objects/v1"){
     CapabilityRecord c;c.architecture=std::move(name);c.revision=std::move(revision);c.task=task;c.variant="p5";c.component="models_vision";c.output_contract=std::move(contract);entries.push_back(std::move(c));};
   for(auto name:{"fcos_resnet50_fpn","retinanet_resnet50_fpn"})add(name,TaskKind::detect,"torchvision-v0.24.0/native-unqualified-v1");
+  for(auto name:{"fcos_resnet50_fpn_tv_train","retinanet_resnet50_fpn_tv_train"})add(name,TaskKind::detect,"torchvision-b7d540b/dense-fp32-train-v1");
   for(auto name:{"fcos_swin_tiny_fpn","fcos_swin_tiny_bifpn","fcos_resnet50_bifpn","fcos_resnet50_bifpn_softmax","fcos_convnext_tiny_bifpn","fcos_vit_tiny_token_pyramid","fcos_vit_adapter_tiny_fpn"})add(name,TaskKind::detect,"native-feature-composition/v1");
   for(auto name:{"rtdetr_resnet18_vd","rtdetr_resnet50_vd"}){add(name,TaskKind::detect,"rtdetr-v1/native-unqualified-v1","rtdetr_queries/v1");entries.back().end_to_end=true;entries.back().minimum_input_size=256;}
   add("rtdetr_resnet18_vd_coco72",TaskKind::detect,"rtdetr-r18-coco72/native-v1","rtdetr_queries/v1");entries.back().end_to_end=true;entries.back().minimum_input_size=256;
@@ -63,8 +64,12 @@ void bind_extended(const RecipeSpec& r,TaskBinding& b,const YoloDataOptions& dat
                               r.rtdetr_training_sizes, r.seed);
     b.image_mapper = make_rtdetr_image_mapper(data);
     b.decode=[](const c10::IValue& v,auto size,const ResultOptions& options){return decode_rtdetr(raw_tensors(v),size,options);};
-  }else if(name.starts_with("fcos_")||name=="retinanet_resnet50_fpn"){
+  }else if(name.starts_with("fcos_")||name=="retinanet_resnet50_fpn"||name=="retinanet_resnet50_fpn_tv_train"){
     ex::DenseDetectorOptions o;o.num_classes=r.model.num_classes;
+    if(name.ends_with("_tv_train")){
+      if(r.precision!=training::PrecisionMode::full)throw InvalidArgument("Dense tv_train currently requires FP32 precision");
+      o.kind=name.starts_with("fcos_")?ex::DenseDetectorKind::fcos_tv_train:ex::DenseDetectorKind::retinanet_tv_train;
+    }
     if(name=="retinanet_resnet50_fpn"){o.kind=ex::DenseDetectorKind::retinanet_v1;o.pyramid.extra_from_p5=false;}
     if(name=="fcos_vit_adapter_tiny_fpn")o.pyramid.backbone="vit_adapter_tiny";
     if(name=="fcos_swin_tiny_fpn"||name=="fcos_swin_tiny_bifpn")o.pyramid.backbone="swin_tiny_patch4_window7_224";
@@ -73,7 +78,7 @@ void bind_extended(const RecipeSpec& r,TaskBinding& b,const YoloDataOptions& dat
     if(name=="fcos_convnext_tiny_bifpn"){o.pyramid.backbone="convnext_tiny";o.pyramid.kind=ex::PyramidKind::bifpn;}
     if(name=="fcos_vit_tiny_token_pyramid"){o.pyramid.backbone="vit_tiny_patch16_224";o.pyramid.kind=ex::PyramidKind::token_pyramid;}
     b.model=std::make_shared<nn::ModelAdapter>(ex::adapt(ex::DenseDetector(o)));
-    auto kind=o.kind==ex::DenseDetectorKind::fcos?DenseDetectionCriterion::fcos:DenseDetectionCriterion::retinanet_v1;
+    auto kind=o.kind==ex::DenseDetectorKind::fcos?DenseDetectionCriterion::fcos:o.kind==ex::DenseDetectorKind::fcos_tv_train?DenseDetectionCriterion::fcos_tv_train:o.kind==ex::DenseDetectorKind::retinanet_tv_train?DenseDetectionCriterion::retinanet_tv_train:DenseDetectionCriterion::retinanet_v1;
     b.step=make_dense_detection_step({.kind=kind,.num_classes=r.model.num_classes});
     b.decode=[kind](const c10::IValue& value,auto size,const ResultOptions& options){return decode_dense_detection(raw_tensors(value),size,kind,options);};
   }else if(name=="ssd300_vgg16"){

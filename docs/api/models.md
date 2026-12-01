@@ -2,6 +2,8 @@
 
 `models` 是默认关闭的可选组件。构建时设置 `JYPPX_LIUDING_BUILD_MODELS=ON`，安装后使用 `find_package(jyppx CONFIG REQUIRED COMPONENTS models)`，并链接 `jyppx::liuding::models`。组件直接依赖 `nn` 和 `interop`；模型构造不联网，不自动下载权重，也不执行图像解码、归一化或训练循环。
 
+FCOS、RetinaNet 等扩展检测模型及其独立 FP32 训练参考配置位于 `models_vision`，使用范围见[扩展模型与训练任务](vision/extensions.md)。
+
 使用或分发模型组件前，请查看 [模型来源与许可](../../third_party/licenses/MODEL_PROVENANCE.md)。DINOv3 上游代码和权重适用独立协议，相关 C++ 源码的来源判定仍为待核查；模型架构参考通过不表示已取得预训练权重或再分发资格。启用本组件的 SDK 会附带对应许可原文和来源说明。
 
 ## 创建模型

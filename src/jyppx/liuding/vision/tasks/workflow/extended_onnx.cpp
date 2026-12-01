@@ -49,6 +49,7 @@ std::vector<Tensor> Fast(nn::ModelAdapter& model,const Tensor& image,const Tenso
 }
 bool extended_bundle(const RecipeSpec& r){const auto& n=r.model.architecture;return r.schema_version>=2||n.starts_with("fcos_")||n.starts_with("retinanet_")||n.starts_with("ssd300_")||n.starts_with("fast_rcnn_")||n.starts_with("rtdetr_")||n.starts_with("yoloe_")||n.starts_with("yoloworld_");}
 ExtendedExport extended_export(const TaskBinding& b,const RecipeSpec& r,const VisionExportOptions& p,const Tensor& x){
+  if(r.model.architecture.ends_with("_tv_train"))throw CompatibilityError("Dense tv_train ONNX export is not qualified");
   ExtendedExport e;e.examples={x};e.input_names={"images"};e.decoder="vision.extended/v1";const auto name=r.model.architecture;auto model=b.model;
   e.forward=[model](std::span<const Tensor> in){return raw_tensors(model->invoke(nn::Invocation{{in[0]},{}}).value);};
   if(name.starts_with("fast_rcnn_")){
