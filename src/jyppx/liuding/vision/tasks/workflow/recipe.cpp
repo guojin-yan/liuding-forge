@@ -1641,7 +1641,9 @@ std::string recipe_identity(const RecipeSpec& r) {
     s += name.starts_with("yolo26")
              ? (r.model.task == TaskKind::obb ? "\nyolo26-obb-fp32/v4"
                                               : "\nyolo26-e2e-fp32/v5")
-             : (expanded_axis_candidates ? "\nyolo-detection-fp32/v4"
+             : (expanded_axis_candidates ? (r.model.task == TaskKind::detect
+                                                ? "\nyolo-detection-fp32/v5"
+                                                : "\nyolo-detection-fp32/v4")
                                          : "\nyolo-detection-fp32/v3");
   return sha256_hex(std::as_bytes(std::span(s)));
 }

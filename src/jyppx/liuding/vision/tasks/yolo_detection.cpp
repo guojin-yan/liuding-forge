@@ -182,7 +182,7 @@ YoloAssignment Assign(const YoloDecodedPrediction& prediction,
   const auto batch = prediction.boxes.size(0),
              anchors = prediction.boxes.size(1);
   auto boxes = torch::zeros_like(prediction.boxes);
-  auto scores = contiguous_scores
+  auto scores = (contiguous_scores || options.reference_score_order)
                     ? torch::zeros(prediction.class_scores.sizes(),
                                    prediction.class_scores.options())
                     : torch::zeros_like(prediction.class_scores);

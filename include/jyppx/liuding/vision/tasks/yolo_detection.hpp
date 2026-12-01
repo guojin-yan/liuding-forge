@@ -55,6 +55,11 @@ struct YoloDetectionOptions {
            ///< sides below this threshold to assignment_minimum_side; 0 keeps
            ///< the unconditional floor. Must not exceed
            ///< assignment_minimum_side.
+  bool reference_score_order = false;
+  ///< Allocate detached target scores in contiguous [B,A,C] order before
+  ///< reductions. False preserves the decoded prediction's memory format.
+  ///< Legacy axis-aligned detection recipe bindings select true to retain
+  ///< the reference criterion's FP32 reduction order. No cross-call cache.
 };
 
 /** @brief Owning tensor handles for decoded dense predictions; no NMS. */

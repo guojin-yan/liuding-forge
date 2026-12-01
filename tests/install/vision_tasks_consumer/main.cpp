@@ -35,10 +35,10 @@
 #include <jyppx/liuding/models/efficientnetv2.hpp>
 #endif
 #ifdef VISION_CONSUMER_MODELS_VISION
-#include <jyppx/liuding/vision/models/extended/pyramid.hpp>
 #include <jyppx/liuding/vision/models/extended/detectors.hpp>
-#include <jyppx/liuding/vision/tasks/dense_detection.hpp>
+#include <jyppx/liuding/vision/models/extended/pyramid.hpp>
 #include <jyppx/liuding/vision/models/extended/rtdetr.hpp>
+#include <jyppx/liuding/vision/tasks/dense_detection.hpp>
 #endif
 #include <torch/version.h>
 
@@ -138,7 +138,8 @@ int main() try {
       options.num_classes = 3;
       ex::DenseDetector model(options);
       if (!model->options().pyramid.resnet_main_path_first)
-        throw std::runtime_error("installed dense reference residual order missing");
+        throw std::runtime_error(
+            "installed dense reference residual order missing");
       const auto raw = model->forward(torch::randn({2, 3, 64, 64}));
       const auto loss = tasks::dense_detection_loss(
           raw, torch::tensor({0.f, 0.f, 0.f, 0.f, 60.f, 60.f}).view({1, 6}),
@@ -151,7 +152,8 @@ int main() try {
           !torch::isfinite(parameter.grad()).all().item<bool>())
         throw std::runtime_error("installed dense reference criterion failed");
       const auto before = parameter.detach().clone();
-      torch::optim::SGD optimizer(model->parameters(), torch::optim::SGDOptions(.001));
+      torch::optim::SGD optimizer(model->parameters(),
+                                  torch::optim::SGDOptions(.001));
       optimizer.step();
       if (torch::equal(before, parameter))
         throw std::runtime_error("installed dense reference update missing");
@@ -216,8 +218,13 @@ int main() try {
     auto targets = torch::tensor({0.f, 1.f, 2.f, 2.f, 30.f, 30.f},
                                  raw.options().requires_grad(false))
                        .view({1, 6});
-    auto loss = tasks::yolo_detection_loss(raw, targets, {32, 32},
-                                           {.num_classes = 2, .reg_max = 1});
+    const tasks::YoloDetectionOptions options{
+        .num_classes = 2, .reg_max = 1, .reference_score_order = true};
+    const auto assigned = tasks::assign_yolo_targets(
+        tasks::decode_yolo_detection(raw, {32, 32}, options), targets, options);
+    if (!assigned.scores.is_contiguous())
+      throw std::runtime_error("installed YOLO reference score order missing");
+    auto loss = tasks::yolo_detection_loss(raw, targets, {32, 32}, options);
     loss.total.backward();
     if (loss.foreground_anchors == 0 ||
         !torch::isfinite(loss.total).item<bool>() ||

@@ -135,6 +135,8 @@ void bind_yolo(const RecipeSpec& r, TaskBinding& b,
             d.strides.at(d.strides.size() > 1 ? 1 : 0);
       if (b.yolo.generation26 && b.yolo.end_to_end)
         b.yolo.one_to_many_initial = .8;
+      b.yolo.detection.reference_score_order =
+          !b.yolo.generation26 && r.model.task == TaskKind::detect;
       b.yolo.mask_channels = o.mask_channels;
       b.yolo.keypoints = o.keypoints;
       b.yolo.keypoint_dimensions = o.keypoint_dimensions;
