@@ -229,6 +229,11 @@ std::vector<Tensor> FasterRcnnImpl::forward_box_head(const Tensor& pooled) {
 FasterRcnnOutput FasterRcnnImpl::forward(const Tensor& images,
                                          const Tensor& targets,
                                          const Tensor& input_sizes) {
+  return forward_with_features(images, targets, input_sizes, nullptr, nullptr);
+}
+FasterRcnnOutput FasterRcnnImpl::forward_with_features(
+    const Tensor& images, const Tensor& targets, const Tensor& input_sizes,
+    std::vector<Tensor>* mask_features, Tensor* matched_target_indices) {
   auto& s = *impl_;
   const auto& o = s.options;
   if (!images.defined() || images.dim() != 4 || !images.is_floating_point() ||
@@ -342,11 +347,14 @@ FasterRcnnOutput FasterRcnnImpl::forward(const Tensor& images,
   auto labels =
       torch::full({rois.size(0)}, -1, images.options().dtype(torch::kInt64));
   auto matched = torch::zeros({rois.size(0), 4}, images.options());
+  if (matched_target_indices)
+    *matched_target_indices = torch::full({rois.size(0)}, -1, labels.options());
   if (is_training() && targets.defined()) {
     torch::NoGradGuard guard;
     const auto ground =
         vision::detail::group_targets_by_image(targets, images.size(0));
-    std::vector<Tensor> sampled_rois, sampled_labels, sampled_boxes;
+    std::vector<Tensor> sampled_rois, sampled_labels, sampled_boxes,
+        sampled_ids;
     for (I b = 0; b < images.size(0); ++b) {
       const auto& gt = ground[b];
       // RPN proposals are already partitioned in image order. Reuse those
@@ -355,11 +363,19 @@ FasterRcnnOutput FasterRcnnImpl::forward(const Tensor& images,
       if (gt.size(0)) boxes = torch::cat({boxes, gt.slice(1, 2, 6)});
       auto assigned_labels = torch::zeros({boxes.size(0)}, labels.options());
       auto assigned_boxes = torch::zeros_like(boxes);
+      Tensor assigned_ids;
+      if (matched_target_indices)
+        assigned_ids = torch::full({boxes.size(0)}, -1, labels.options());
       if (gt.size(0)) {
         auto iou = vision_ops::pairwise_box_iou(boxes, gt.slice(1, 2, 6),
                                                 {.max_pairs = 16777216});
         auto best = iou.max(1);
         auto ids = std::get<1>(best);
+        if (matched_target_indices)
+          assigned_ids = (targets.select(1, 0) == b)
+                             .nonzero()
+                             .flatten()
+                             .index_select(0, ids);
         assigned_labels =
             gt.select(1, 1).to(torch::kInt64).index_select(0, ids) + 1;
         assigned_labels = torch::where(std::get<0>(best) >= .5, assigned_labels,
@@ -377,12 +393,17 @@ FasterRcnnOutput FasterRcnnImpl::forward(const Tensor& images,
           {torch::full({boxes.size(0), 1}, b, boxes.options()), boxes}, 1));
       sampled_labels.push_back(assigned_labels.index_select(0, keep));
       sampled_boxes.push_back(assigned_boxes.index_select(0, keep));
+      if (matched_target_indices)
+        sampled_ids.push_back(assigned_ids.index_select(0, keep));
     }
     rois = torch::cat(sampled_rois);
     labels = torch::cat(sampled_labels);
     matched = torch::cat(sampled_boxes);
+    if (matched_target_indices)
+      *matched_target_indices = torch::cat(sampled_ids);
   }
   features.pop_back();
+  if (mask_features) *mask_features = features;
   auto pooled = vision_ops::multiscale_roi_align(features, rois, {4, 8, 16, 32},
                                                  {.max_rois = 32768});
   auto representation =

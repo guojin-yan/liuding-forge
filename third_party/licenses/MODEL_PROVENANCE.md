@@ -73,6 +73,10 @@ YOLO26 旋转框 criterion 另对照同版 `v8OBBLoss`、`RotatedBboxLoss`、`Ro
 
 ## 扩展视觉参考
 
+Mask R-CNN 的四层卷积/转置卷积预测头、自适应目标 ROIAlign、类别专属 BCE 和推理掩码回贴对照 torchvision `b7d540b22fab0df4673898fb0aec2fc6954cddac` 的 `mask_rcnn.py` 与 `roi_heads.py` 作 C++ 适配，文件摘要见下述扩展来源清单，保留 [torchvision BSD-3-Clause 原文](vision-extensions/ref-torchvision-LICENSE)。独立开发生成器运行未修改的官方 mask 分支，固定 CPU FP32 输出、梯度、SGD 更新及回贴结果；其 ROCm Torch 生产者身份不是完整模型或其他设备的资格。检测骨干/RPN/box 分支沿用本项目已有原生 profile，不声明 torchvision 完整 checkpoint 或训练配方兼容，未附带预训练权重。
+
+固定 mask 分支参考中，原生 `mask_head.{0,2,4,6}` 对应官方 `roi_heads.mask_head.{0,1,2,3}.0`，`mask_deconv` 对应 `roi_heads.mask_predictor.conv5_mask`，`mask_predictor` 对应 `roi_heads.mask_predictor.mask_fcn_logits`；各有 weight/bias，共12参数，无分支缓冲。这是固定分支数学的名字对应，不是完整 checkpoint 转换表。
+
 [扩展来源清单](EXTENSION_SOURCE_INVENTORY.json)登记 torchvision、SimMIM、RT-DETR、Fast R-CNN、TrackEval、ByteTrack、ViT-Adapter、EfficientDet、CLIP 和 BoT-SORT 的选定提交与文件摘要，原始许可证分别保留在 `vision-extensions/`。原生模型、公式与状态接口参考这些源码；官方权重、上游数值与完整训练质量没有由来源留存自动获得资格。
 
 YOLO-World/YOLOE 还参考已固定 Ultralytics 的模块与配置，并复用本项目的 YOLO 基础块，适用范围须与上文 AGPL/GPL 材料一起审查。原生 affine GMC、token pyramid、监督 depth 和 UTF-8 tokenizer 的差异由清单单独声明，不冒用对应官方实现或权重兼容身份。

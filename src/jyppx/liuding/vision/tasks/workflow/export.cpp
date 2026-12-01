@@ -66,6 +66,8 @@ std::string export_vision(const TaskBinding& binding, const RecipeSpec& recipe,
       binding.capability.variant != recipe.model.variant)
     throw CompatibilityError(
         "Export binding differs from recipe model identity");
+  if (recipe.model.architecture == "mask_rcnn_resnet50_fpn")
+    throw CompatibilityError("Mask R-CNN ONNX export is not qualified");
   const auto rng = core::get_rng_state(false);
   try {
     auto r = recipe;

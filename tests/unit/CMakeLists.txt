@@ -1118,6 +1118,11 @@ if(TARGET jyppx::liuding::vision_tasks AND TARGET jyppx::liuding::models_yolo
     jyppx_add_gtest(jyppx_test_vision_models
         LINK_TARGET jyppx::liuding::vision_tasks
         vision/test_models.cpp)
+    if(TARGET jyppx::liuding::models_rcnn)
+        jyppx_add_gtest(jyppx_test_mask_rcnn
+            LINK_TARGET jyppx::liuding::vision_tasks
+            vision/test_mask_rcnn.cpp)
+    endif()
     if(TARGET torch_cuda)
         target_compile_definitions(jyppx_test_vision_models PRIVATE
             JYPPX_TEST_VISION_CUDA_DEVICE=1)

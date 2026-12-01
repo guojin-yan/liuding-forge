@@ -4,6 +4,8 @@
 
 FCOS、RetinaNet 等扩展检测模型及其独立 FP32 训练参考配置位于 `models_vision`，使用范围见[扩展模型与训练任务](vision/extensions.md)。
 
+两阶段实例分割 `mask_rcnn_resnet50_fpn` 位于独立的 `models_rcnn` 组件，模型、损失和配方范围见[扩展模型与训练任务](vision/extensions.md#配方和统一数据)；它不加入本页的分类骨干注册表。
+
 使用或分发模型组件前，请查看 [模型来源与许可](../../third_party/licenses/MODEL_PROVENANCE.md)。DINOv3 上游代码和权重适用独立协议，相关 C++ 源码的来源判定仍为待核查；模型架构参考通过不表示已取得预训练权重或再分发资格。启用本组件的 SDK 会附带对应许可原文和来源说明。
 
 ## 创建模型

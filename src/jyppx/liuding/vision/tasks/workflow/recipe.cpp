@@ -895,6 +895,11 @@ RecipeSpec parse_recipe(std::string_view text,
   return r;
 }
 void check_recipe(const RecipeSpec& r) {
+  if (r.model.architecture == "mask_rcnn_resnet50_fpn" &&
+      (r.schema_version < 2 || r.model.task != TaskKind::instance_segment ||
+       r.precision != training::PrecisionMode::full))
+    throw InvalidArgument(
+        "Mask R-CNN requires a schema2 FP32 instance-segmentation recipe");
   if ((r.segmentation_targets != SegmentationTargetProjection::canonical &&
        r.segmentation_targets !=
            SegmentationTargetProjection::opencv_overlap) ||

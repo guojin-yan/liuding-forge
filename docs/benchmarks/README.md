@@ -4,6 +4,8 @@
 
 ## 构建和运行
 
+`mask_rcnn_resnet50_fpn` 的真实数据训练入口为视觉 CLI 的 `train`/`resume`，配方起点见 [Mask R-CNN](../../recipes/vision/extensions/mask-rcnn.json)。它要求 schema2、`segment` 和 FP32；比较时固定图像及标注顺序、初态、预处理、proposal/结果预算、评估器和恢复状态，分别记录启动/数据准备、热训练、全进程与内存。mask head 的固定参考测试仅核对分支数学；随机初始化的短流程不构成标准 COCO AP 或相对 Python 的性能资格。
+
 启用测试和 benchmark 后配置构建目录，再使用当前平台的主构建目录编译 benchmark target：
 
 ~~~powershell

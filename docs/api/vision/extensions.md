@@ -26,6 +26,7 @@ RT-DETR 的 `RtDetrOptions::batched_stem_gradient` 默认关闭，schema2 检测
 | FP32 检测训练参考配置 | `fcos_resnet50_fpn_tv_train`、`retinanet_resnet50_fpn_tv_train` | 独立 anchor、FPN 初始化及训练损失身份；RetinaNet 采用 P5→P6、L1 |
 | SSD | `ssd300_vgg16` | 固定 RGB 300×300、8732 个 default boxes |
 | Fast R-CNN | `fast_rcnn_resnet50_fpn`、`fast_rcnn_vgg16` | 外部候选框，无 RPN；分别使用 ROIAlign、经典 ROIPool |
+| Mask R-CNN | `mask_rcnn_resnet50_fpn` | 两阶段实例分割；原生 R50-FPN/RPN/box head、四层卷积 mask head 与类别专属 28×28 logits |
 | 语义分割 | `fcn_resnet50`、`deeplabv3_resnet50` | `semantic_segment`；OS8 骨干、主/辅助 logits、ignore-aware CE |
 | 深度 | `depth_resnet50_fpn` | `depth`；数值场和有效性，不以 RGB 热图代替深度 |
 | 自监督预训练 | `simmim_swin_tiny`、`simmim_vit_tiny`、`simmim_vit_base` | `pretrain_simmim`；真实 mask token、像素重建与 masked L1 |
@@ -42,6 +43,16 @@ FCOS 与 RetinaNet 的既有绑定身份为 `torchvision-v0.24.0/native-unqualif
 `catalog` 是实际已安装组合的完整入口；不接受任意骨干/neck/head 的笛卡尔积。VGG16 的 4096 维全连接层单模型参数超过 500 MiB，应预留相应内存。RT-DETR 的资源上限还约束输入 token 数与目标数量。
 
 ## 配方和统一数据
+
+Mask R-CNN 使用 `models_rcnn` 组件、schema2 的 `segment` 任务（`TaskKind::instance_segment`）和 [COCO 配方起点](../../../recipes/vision/extensions/mask-rcnn.json)，当前工作流要求 FP32。默认 80 类时有 44,400,693 个可训练参数、159 个缓冲字段。输入沿用显式 ImageNet mean/std 及统一几何准备；COCO polygon/RLE、背景图和对象行顺序复用公共实例分割数据合同。模型仅初始化随机权重，不自动读取 torchvision checkpoint。
+
+训练目标包含 RPN objectness、RPN box、ROI classification、ROI box 和 class-specific mask BCE 五项。训练只对采样的正 ROI 计算掩码，匹配索引指向原始对象行，重复框不通过坐标反查身份；验证损失使用确定性 proposal 匹配。推理先完成回归框解码和 NMS，再使用同次前向的 FPN 特征计算最终框上的掩码，经一像素 padding、框扩展和双线性插值回贴画布，最后复用公共几何逆变换、RLE 输出和实例分割指标。
+
+输入前景类标为 `0..C-1`，ROI 分类和 mask 通道内部使用 `1..C`，通道 0 为背景；COCO 类别按训练标注的 `categories` 顺序冻结，以名称和 source ID 校验/重映射验证集。原生权重键为 `detector.*`、`mask_head.{0,2,4,6}.{weight,bias}`、`mask_deconv.*` 和 `mask_predictor.*`；其中检测器保留已有原生 state，不能直接套用 torchvision 完整键表。
+
+直接 C++ API 为 `<jyppx/liuding/vision/models/rcnn/mask_rcnn.hpp>` 和 `<jyppx/liuding/vision/tasks/mask_rcnn.hpp>`。`MaskRcnnOptions` 分别限制 mask ROI 数、每个 head 中间张量的元素量；`MaskRcnnTaskOptions` 约束目标/输出及自适应采样工作量。默认各元素/采样额度为 67,108,864，ROI 上限为 4,096；这些额度不是整个 allocator 或进程峰值上限。目标投影是无梯度的 CPU FP32 自适应 ROIAlign，会回读设备上的目标；原始输出保留四级 FPN 图直到调用方释放，不作跨批缓存。
+
+该模型独立绑定 `native-resnet50-fpn-mask-rcnn/v1` 身份，保留已有原生 Faster R-CNN 的骨干、RPN、采样和损失语义；它不是 torchvision 完整模型/权重/预处理的兼容承诺。mask 分支的固定数学参考不授予完整模型训练轨迹、COCO AP、速度或资源优势。续训须保留相同模型/类别、完整优化器、RNG、数据和配方身份；Faster R-CNN 的旧检查点不能作为该模型精确续训。ONNX/bundle 导出当前明确拒绝。
 
 [扩展配方目录](../../../recipes/vision/extensions/)提供 schema2 起点，数据仍只进入 `VisionSample`、`ImageDataset` 和 `ImageBatch`。旧 schema1 及原五任务枚举保留；新增字段不能降级到 schema1。`template` 可生成指定模型与任务的起点。
 

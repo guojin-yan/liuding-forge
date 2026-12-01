@@ -86,9 +86,11 @@ std::shared_ptr<optim::OptimizerAdapter> Optimizer(nn::ModelAdapter& model,
 }  // namespace
 std::string resolve_vision_optimizer(const RecipeSpec& r) {
   if (r.optimizer_name != "auto") return r.optimizer_name;
-  return r.model.architecture == "faster_rcnn_resnet50_fpn" ? "sgd"
-         : r.model.architecture.starts_with("yolo26")       ? "musgd"
-                                                            : "adamw";
+  return (r.model.architecture == "faster_rcnn_resnet50_fpn" ||
+          r.model.architecture == "mask_rcnn_resnet50_fpn")
+             ? "sgd"
+         : r.model.architecture.starts_with("yolo26") ? "musgd"
+                                                      : "adamw";
 }
 std::string preflight_vision(const RecipeSpec& recipe,
                              std::span<const data::image::VisionSample> source,

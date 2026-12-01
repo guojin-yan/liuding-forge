@@ -305,6 +305,14 @@ int Run(const std::vector<std::string>& argv) {
       recipe.classification_root = std::filesystem::absolute("dataset/train");
     auto output = args.require("output");
     args.check();
+    if (recipe.model.architecture == "mask_rcnn_resnet50_fpn") {
+      recipe.schema_version = 2;
+      recipe.training.format = t::DetectionDatasetFormat::coco;
+      recipe.training.source =
+          std::filesystem::absolute("annotations/instances_train2017.json");
+      recipe.training.image_root =
+          std::filesystem::absolute("images/train2017");
+    }
     auto capability=t::describe_binding(recipe.model);
     if(capability.component=="models_vision"||static_cast<unsigned>(recipe.model.task)>4){recipe.schema_version=2;recipe.extension.training_manifest=std::filesystem::absolute("dataset.train.json");recipe.extension.validation_manifest=std::filesystem::absolute("dataset.val.json");}
     if(capability.fixed_input_size[0])recipe.data.letterbox.canvas={static_cast<std::uint32_t>(capability.fixed_input_size[1]),static_cast<std::uint32_t>(capability.fixed_input_size[0])};

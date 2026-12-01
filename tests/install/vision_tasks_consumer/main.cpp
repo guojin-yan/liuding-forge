@@ -21,6 +21,8 @@
 #endif
 #ifdef VISION_CONSUMER_MODELS_RCNN
 #include <jyppx/liuding/vision/models/rcnn/faster_rcnn.hpp>
+#include <jyppx/liuding/vision/models/rcnn/mask_rcnn.hpp>
+#include <jyppx/liuding/vision/tasks/mask_rcnn.hpp>
 #endif
 #ifdef VISION_CONSUMER_ONNX_RUNTIME
 #include <jyppx/liuding/deployment/onnx_runtime/typed_session.hpp>
@@ -95,6 +97,49 @@ int main() try {
   namespace tasks = jyppx::liuding::vision::tasks;
   std::vector<std::filesystem::path> temporary_exports;
   jyppx::liuding::initialize_runtime();
+#ifdef VISION_CONSUMER_MODELS_RCNN
+  {
+    const auto check_mask_rcnn = [](const torch::Device& device) {
+      namespace r = jyppx::liuding::models::rcnn;
+      r::MaskRcnnOptions options;
+      options.detector.num_classes = 2;
+      options.detector.fpn_channels = 8;
+      options.detector.representation_size = 16;
+      options.detector.rpn_pre_nms_train = 32;
+      options.detector.rpn_post_nms_train = 16;
+      options.detector.roi_batch_size = 16;
+      options.mask_channels = 4;
+      r::MaskRcnn model(options);
+      model->to(device);
+      auto tensor_options = torch::TensorOptions().device(device);
+      auto boxes = torch::tensor(
+          {{0.f, 0.f, 4.f, 4.f, 40.f, 40.f}, {1.f, 1.f, 8.f, 8.f, 48.f, 48.f}},
+          tensor_options);
+      auto output =
+          model->forward(torch::randn({2, 3, 64, 64}, tensor_options), boxes);
+      auto loss = tasks::mask_rcnn_loss(
+          output.tensors(),
+          {.boxes = boxes, .masks = torch::ones({2, 64, 64}, tensor_options)},
+          {.detector = {.num_classes = 2}});
+      loss.total.backward();
+      auto weight = model->named_parameters()["mask_predictor.weight"];
+      if (!weight.grad().defined() ||
+          !torch::isfinite(weight.grad()).all().item<bool>())
+        throw std::runtime_error("installed Mask R-CNN gradient invalid");
+      const auto before = weight.detach().clone();
+      torch::optim::SGD optimizer(model->parameters(),
+                                  torch::optim::SGDOptions(.001));
+      optimizer.step();
+      if (torch::equal(before, weight))
+        throw std::runtime_error(
+            "installed Mask R-CNN mask head did not update");
+    };
+    check_mask_rcnn(torch::Device(torch::kCPU));
+#ifdef VISION_CONSUMER_NATIVE_GPU
+    check_mask_rcnn(torch::Device(torch::kCUDA, 0));
+#endif
+  }
+#endif
 #ifdef VISION_CONSUMER_MODELS
   {
     const auto check_efficientnet = [](const torch::Device& device) {

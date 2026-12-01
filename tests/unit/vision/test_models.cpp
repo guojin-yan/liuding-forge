@@ -414,6 +414,10 @@ void train(const t::CapabilityRecord& entry, const Device& device,
                     .view({1, 2})
                     .expand({2, 2})});
     target = boxes;
+    if (entry.architecture == "mask_rcnn_resnet50_fpn")
+      target =
+          c10::ivalue::Tuple::create({boxes, torch::ones({2, height, width}),
+                                      torch::empty({0}), torch::empty({0})});
   } else if (entry.architecture.starts_with("rtdetr_")) {
     invocation.positional.push_back(boxes);
     target = boxes;

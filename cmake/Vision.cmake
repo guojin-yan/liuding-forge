@@ -48,7 +48,8 @@ endif()
 
 if(JYPPX_LIUDING_BUILD_MODELS_RCNN)
     add_library(jyppx_liuding_models_rcnn STATIC
-        src/jyppx/liuding/vision/models/rcnn/faster_rcnn.cpp)
+        src/jyppx/liuding/vision/models/rcnn/faster_rcnn.cpp
+        src/jyppx/liuding/vision/models/rcnn/mask_rcnn.cpp)
     add_library(jyppx::liuding::models_rcnn ALIAS jyppx_liuding_models_rcnn)
     set_target_properties(jyppx_liuding_models_rcnn PROPERTIES
         OUTPUT_NAME liuding-forge-models-rcnn EXPORT_NAME models_rcnn)
@@ -102,6 +103,7 @@ if(JYPPX_LIUDING_BUILD_VISION_TASKS)
         src/jyppx/liuding/vision/tasks/tracking/metrics.cpp
         src/jyppx/liuding/vision/tasks/original_v5.cpp
         src/jyppx/liuding/vision/tasks/faster_rcnn.cpp
+        src/jyppx/liuding/vision/tasks/mask_rcnn.cpp
         src/jyppx/liuding/vision/tasks/dense_detection.cpp
         src/jyppx/liuding/vision/tasks/rtdetr.cpp
         src/jyppx/liuding/vision/tasks/open_vocabulary.cpp

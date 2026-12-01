@@ -2,6 +2,32 @@
   "schema": "liuding.vision-extension-provenance/v1",
   "references": [
     {
+      "reference": "REF-MASK-RCNN",
+      "repository": "https://github.com/pytorch/vision",
+      "revision": "b7d540b22fab0df4673898fb0aec2fc6954cddac",
+      "declared_license": "BSD-3-Clause",
+      "licenses": [
+        {
+          "file": "vision-extensions/ref-torchvision-LICENSE",
+          "sha256": "6502f676851cfe25f8af75531dfb32375b7325b73c37e7b43741fa422893e71d",
+          "size_bytes": 1517,
+          "url": "https://raw.githubusercontent.com/pytorch/vision/b7d540b22fab0df4673898fb0aec2fc6954cddac/LICENSE"
+        }
+      ],
+      "selected_sources": [
+        {
+          "path": "torchvision/models/detection/mask_rcnn.py",
+          "sha256": "5bfdec5e2488805cf9804f5f99287e730f4d02de39097f931a42d3aa9fb3bec8",
+          "size_bytes": 27303
+        },
+        {
+          "path": "torchvision/models/detection/roi_heads.py",
+          "sha256": "0fa89fccc19faa5aaa9dc984a9e3dc29684a4a944dbd5353dd65b82cbef7fc8b",
+          "size_bytes": 35182
+        }
+      ]
+    },
+    {
       "reference": "REF-TORCHVISION",
       "repository": "https://github.com/pytorch/vision",
       "revision": "7a9db90e9aadea3e3e1fec35969601167e9efd4f",
@@ -360,6 +386,7 @@
     "derivative_scope_review": "pending"
   },
   "native_profiles": {
+    "mask_rcnn_resnet50_fpn": "Native Faster R-CNN detector plus Mask R-CNN head; independent mask-branch fixtures do not qualify full torchvision model/weights or task quality",
     "token_pyramid": "Independent token-grid bridge; not paper ViT-Adapter",
     "depth_resnet50_fpn": "Supervised native baseline; not DPT/MiDaS",
     "bot_sort": "XYWH/ReID association with native affine patch matching; differs from official optical flow GMC",

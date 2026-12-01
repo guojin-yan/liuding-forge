@@ -79,6 +79,12 @@ class FasterRcnnImpl final : public torch::nn::Module {
   const FasterRcnnOptions& options() const noexcept;
 
  private:
+  friend class MaskRcnnImpl;
+  FasterRcnnOutput forward_with_features(const Tensor& images,
+                                         const Tensor& targets,
+                                         const Tensor& image_sizes,
+                                         std::vector<Tensor>* features,
+                                         Tensor* matched_target_indices);
   struct Impl;
   std::unique_ptr<Impl> impl_;
 };
