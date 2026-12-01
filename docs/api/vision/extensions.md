@@ -22,7 +22,7 @@ RT-DETR 的 `RtDetrOptions::batched_stem_gradient` 默认关闭，schema2 检测
 | FCOS | `fcos_resnet50_fpn` | 五级 FPN、中心采样、focal/GIoU/centerness |
 | 有限特征组合 | `fcos_resnet50_bifpn`、`fcos_resnet50_bifpn_softmax`、`fcos_swin_tiny_fpn`、`fcos_swin_tiny_bifpn`、`fcos_convnext_tiny_bifpn`、`fcos_vit_tiny_token_pyramid` | 明确网格/stride；fast attention 和 softmax BiFPN 使用不同身份 |
 | ViT-Adapter | `fcos_vit_adapter_tiny_fpn` | SPM、injector/extractor、四组中间层交互；区别于轻量 token pyramid |
-| RetinaNet | `retinanet_resnet50_fpn` | v1 anchor/focal/L1 路线 |
+| RetinaNet | `retinanet_resnet50_fpn` | 原生 anchor/focal/Smooth L1（beta=1/9）路线 |
 | SSD | `ssd300_vgg16` | 固定 RGB 300×300、8732 个 default boxes |
 | Fast R-CNN | `fast_rcnn_resnet50_fpn`、`fast_rcnn_vgg16` | 外部候选框，无 RPN；分别使用 ROIAlign、经典 ROIPool |
 | 语义分割 | `fcn_resnet50`、`deeplabv3_resnet50` | `semantic_segment`；OS8 骨干、主/辅助 logits、ignore-aware CE |
@@ -33,6 +33,8 @@ RT-DETR 的 `RtDetrOptions::batched_stem_gradient` 默认关闭，schema2 检测
 | YOLO-World | `yoloworld_v8s_text` | 原生文本条件 detect profile |
 | YOLOE | `yoloe_v8s_text`、`yoloe_v8s_visual`、`yoloe_v8s_prompt_free` | detect；各名称追加 `_segment` 选择实例分割 |
 | ReID | `reid_resnet50` | `reid`；CE/triplet、P×K 采样、跨 camera mAP/rank1、归一化检索输出 |
+
+FCOS 与 RetinaNet 的既有绑定身份为 `torchvision-v0.24.0/native-unqualified-v1`。FCOS 使用半 stride 偏移的网格中心；两者的网格间距使用名义 stride。RetinaNet 的 P6 接收 C5，回归损失为 Smooth L1，anchor 尺度与坐标取整也采用原生定义。这些定义会影响目标分配和训练结果，不能将模型名称视为 torchvision 对应工厂的结构、损失或官方权重兼容承诺；官方速度与精度对照需要先核对完整训练数学行为。
 
 `catalog` 是实际已安装组合的完整入口；不接受任意骨干/neck/head 的笛卡尔积。VGG16 的 4096 维全连接层单模型参数超过 500 MiB，应预留相应内存。RT-DETR 的资源上限还约束输入 token 数与目标数量。
 
