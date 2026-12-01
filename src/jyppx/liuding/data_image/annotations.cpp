@@ -201,6 +201,14 @@ AnnotationIndex parse_annotations(std::string_view bytes,
   try {
     detail::CheckStop(stop);
     const auto& l = options.limits;
+    if (options.yolo_bounds != YoloBounds::strict &&
+        !(options.yolo_bounds == YoloBounds::official &&
+          (format == AnnotationFormat::yolo_detection ||
+           format == AnnotationFormat::yolo_pose)) &&
+        !(options.yolo_bounds == YoloBounds::rounded_detection &&
+          format == AnnotationFormat::yolo_detection))
+      throw InvalidArgument("Invalid YOLO bounds policy for annotation format",
+                            detail::Details("parse.options"));
     if (options.coco_detection_boxes &&
         format != AnnotationFormat::coco_instances)
       throw InvalidArgument("COCO box-only policy requires instances format",

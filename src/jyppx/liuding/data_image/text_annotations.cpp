@@ -49,19 +49,27 @@ std::vector<std::string_view> Tokens(std::string_view line, ParseState& state) {
 }
 
 ImageBox YoloBox(const std::vector<std::string_view>& fields,
-                 const VisionAnnotationRecord& image) {
+                 const VisionAnnotationRecord& image, YoloBounds bounds) {
   const auto x = Numeric(fields[1]), y = Numeric(fields[2]);
   const auto w = Numeric(fields[3]), h = Numeric(fields[4]);
-  if (x < 0 || x > 1 || y < 0 || y > 1 || w <= 0 || w > 1 || h <= 0 || h > 1)
+  const double floor = bounds == YoloBounds::official ? -0.01 : 0.0;
+  const double limit = bounds == YoloBounds::official ? 1.01 : 1.0;
+  if (x < floor || x > limit || y < floor || y > limit || w <= 0 || w > limit ||
+      h <= 0 || h > limit)
     Malformed("yolo.normalized_box");
   ImageBox box{(x - w / 2) * image.width, (y - h / 2) * image.height,
                (x + w / 2) * image.width, (y + h / 2) * image.height};
-  // Allow only rounding at mathematically exact normalized boundaries.
-  const double tolerance = 1e-9;
-  if (box.x_min < -tolerance || box.y_min < -tolerance ||
-      box.x_max > image.width + tolerance ||
-      box.y_max > image.height + tolerance)
-    Malformed("yolo.box_bounds");
+  if (bounds != YoloBounds::official) {
+    // For normalized values printed with %g, each field can round by
+    // 0.5e-6. The error in center +/- size/2 is at most 0.75e-6.
+    const double rounding =
+        bounds == YoloBounds::rounded_detection ? 0.75e-6 : 0.0;
+    const double dx = 1e-9 + rounding * image.width;
+    const double dy = 1e-9 + rounding * image.height;
+    if (box.x_min < -dx || box.y_min < -dy || box.x_max > image.width + dx ||
+        box.y_max > image.height + dy)
+      Malformed("yolo.box_bounds");
+  }
   box.x_min = (std::max)(0.0, box.x_min);
   box.y_min = (std::max)(0.0, box.y_min);
   box.x_max = (std::min)(static_cast<double>(image.width), box.x_max);
@@ -215,7 +223,7 @@ AnnotationIndex ReadYolo(std::string_view bytes, AnnotationFormat format,
               ? 5U
               : 5U + options.keypoint_count * options.keypoint_dimensions;
       if (fields.size() != expected) Malformed("yolo.field_count");
-      object.box = YoloBox(fields, image);
+      object.box = YoloBox(fields, image, options.yolo_bounds);
       if (format == AnnotationFormat::yolo_pose) {
         const auto& names = result.categories[object.category].keypoint_names;
         if (!names.empty() && names.size() != options.keypoint_count)

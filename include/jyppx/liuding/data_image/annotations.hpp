@@ -49,6 +49,17 @@ enum class VocCoordinates : std::uint8_t {
   zero_based_boundary,  ///< Coordinates already describe continuous boundaries.
 };
 
+/** @brief Selects how YOLO normalized box fields are validated. */
+enum class YoloBounds : std::uint8_t {
+  strict,    ///< Fields in [0,1]; derived pixel corners within 1e-9 px of the
+             ///< canvas. Rejects rounding drift at exact normalized boundaries.
+  official,  ///< Reference-loader gate: coordinate fields in [-0.01, 1.01];
+             ///< pixel corners derived from the fields clamp to the canvas.
+             ///< Degenerate or inverted boxes are still rejected.
+  rounded_detection,  ///< Detection TXT: allow six-significant-digit rounding
+                      ///< at the canvas edge while requiring fields in [0,1].
+};
+
 /** @brief Stable category metadata shared by every record in an index. */
 struct VisionCategory {
   std::int64_t source_id = 0;  ///< Original external category ID.
@@ -176,6 +187,8 @@ struct AnnotationReadOptions {
   ///< omit segmentation/oriented geometry. IDs, classes and resource
   ///< checks remain enforced, including for dropped objects. Strict
   ///< geometry validation remains the default for every dialect.
+  YoloBounds yolo_bounds = YoloBounds::strict;
+  ///< Interpretation of YOLO box boundaries before canonical clipping.
 };
 
 /** @brief Fully owned index that can be read concurrently without mutation. */

@@ -344,6 +344,8 @@ DetectionDatasetImport read_detection_dataset(
     if (splits->empty())
       throw InvalidArgument("The requested YOLO split is not configured");
     read.categories = result.annotations.categories = spec.categories;
+    if (options.task == DatasetAnnotationTask::detect)
+      read.yolo_bounds = image::YoloBounds::rounded_detection;
     result.annotations.format =
         options.task == DatasetAnnotationTask::instance_segment
             ? image::AnnotationFormat::yolo_segmentation

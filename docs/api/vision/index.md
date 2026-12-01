@@ -97,6 +97,8 @@ C++ `TrainRequest.phase_observer` 可观察数据导入、划分检查、内容�
 
 YOLO split 支持图片目录或 UTF-8 图片列表；最后一个 `images` 路径分量映射到 `labels`。空 TXT 为真负样本，缺文件默认报错，`allow_missing_labels` 显式允许其作为负样本。VOC/LabelMe 使用冻结类别表，各 split 按类别名称及源 ID 核对并统一顺序。转换输出复用同一份对象：`convert-data --recipe train.json --output annotations.json` 生成 COCO JSON，不复制图片；OBB 的 oriented_bbox 是本套件扩展。
 
+YOLO 检测 split 读取归一化的中心和宽高。官方转换器按六位有效数字写 TXT，贴边框的角点可能因此略微超出画布。检测导入器要求每个字段在 [0,1] 内、宽高为正，并将偏差至多为对应轴长乘以 0.00000075 加 1e-9 像素的角点裁到边界。姿态、分割和 OBB 保留各自的几何检查。直接调用 `parse_annotations` 默认使用严格边界，可通过 `AnnotationReadOptions::yolo_bounds` 选择 `rounded_detection`。低层 `official` 选项采用参考加载器的字段范围，再将检测或姿态框裁至画布，仍要求裁后面积为正。更新公开选项后，消费者应使用配套的头文件和库重新编译。
+
 像素输入为 CPU uint8 RGB，训练准备输出 float32 RGB NCHW、先映射到 `[0,1]` 再按配方 mean/std 标准化。确定性 LetterBox、resize/crop 和逆变换使用共享几何类型。预测输出以完成方向处理的原始显示图为坐标系。
 
 `exif_policy` 默认 `reject`，遇到非标准 JPEG 方向要求明确选择。`encoded` 同步旋转编码坐标的图像和标注；`already_oriented` 只转图像并核对显示尺寸；`ignore` 保持编码方向。YOLO 归一化标签应选择 encoded，already_oriented 需用有明确尺寸的 COCO 等格式。默认不推断标签所属坐标系，不进行 ICC 色彩管理。

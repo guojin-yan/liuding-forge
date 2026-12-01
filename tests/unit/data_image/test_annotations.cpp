@@ -371,6 +371,69 @@ TEST(ImageAnnotationTest, YoloPoseShapeAndVisibilityAreExplicit) {
                jyppx::liuding::SerializationError);
 }
 
+TEST(ImageAnnotationTest, YoloOfficialBoundsAcceptFieldToleranceAndClamp) {
+  auto options = Yolo();
+  options.yolo_bounds = YoloBounds::official;
+  // Decimal-quantized corner drift the reference loader accepts: the derived
+  // corner exceeds the canvas by 1e-5 px at width 100.
+  const auto drift = parse_annotations(
+      "0 0.7500001 0.5 0.5 0.5", AnnotationFormat::yolo_detection, options);
+  ASSERT_TRUE(drift.images[0].objects[0].box);
+  EXPECT_DOUBLE_EQ(drift.images[0].objects[0].box->x_min, 50.00001);
+  EXPECT_DOUBLE_EQ(drift.images[0].objects[0].box->x_max, 100);
+  // The exact field boundaries of the reference gate import and clamp.
+  const auto edges = parse_annotations(
+      "0 -0.01 0.5 1.01 0.5", AnnotationFormat::yolo_detection, options);
+  ASSERT_TRUE(edges.images[0].objects[0].box);
+  EXPECT_DOUBLE_EQ(edges.images[0].objects[0].box->x_min, 0);
+  EXPECT_DOUBLE_EQ(edges.images[0].objects[0].box->x_max, 49.5);
+  // Fields beyond the reference gate and degenerate rows stay malformed,
+  // including boxes that clamp to zero area.
+  for (const auto* text :
+       {"0 1.02 0.5 0.5 0.5", "0 -0.02 0.5 0.5 0.5", "0 0.5 0.5 1.02 0.5",
+        "0 0.5 0.5 0 0.5", "0 -0.01 0.5 0.005 0.5"})
+    EXPECT_THROW(
+        parse_annotations(text, AnnotationFormat::yolo_detection, options),
+        jyppx::liuding::SerializationError);
+  // The strict default still rejects the same corner drift.
+  EXPECT_THROW(parse_annotations("0 0.7500001 0.5 0.5 0.5",
+                                 AnnotationFormat::yolo_detection, Yolo()),
+               jyppx::liuding::SerializationError);
+  // Pose box fields share the policy; in-range keypoints are unchanged.
+  options.keypoint_count = 2;
+  const auto pose = parse_annotations("0 0.7500001 0.5 0.5 0.5 .2 .4 1 .3 .5 1",
+                                      AnnotationFormat::yolo_pose, options);
+  EXPECT_DOUBLE_EQ(pose.images[0].objects[0].box->x_max, 100);
+  EXPECT_DOUBLE_EQ(pose.images[0].objects[0].keypoints[0].point.x, 20);
+}
+
+TEST(ImageAnnotationTest, RoundedDetectionBoundsOnlyClipDecimalEdgeDrift) {
+  const auto format = AnnotationFormat::yolo_detection;
+  auto options = Yolo();
+  options.yolo_bounds = YoloBounds::rounded_detection;
+  const auto index = parse_annotations(
+      "0 .25 .750001 .500001 .499999\n0 .750001 .25 .499999 .500001", format,
+      options);
+  const auto& lower = *index.images[0].objects[0].box;
+  const auto& upper = *index.images[0].objects[1].box;
+  EXPECT_DOUBLE_EQ(lower.x_min, 0);
+  EXPECT_DOUBLE_EQ(lower.y_max, options.height);
+  EXPECT_DOUBLE_EQ(upper.x_max, options.width);
+  EXPECT_DOUBLE_EQ(upper.y_min, 0);
+  EXPECT_NEAR(lower.x_max, 50.00005, 1e-12);
+  for (const auto* invalid :
+       {"0 .25 .5 .500002 .1", "0 .75 .5 .500002 .1", "0 .5 .25 .1 .500002",
+        "0 .5 .75 .1 .500002", "0 -.0000001 .5 .1 .1", "0 .5 .5 0 .1"}) {
+    EXPECT_THROW(parse_annotations(invalid, format, options),
+                 jyppx::liuding::SerializationError);
+  }
+  EXPECT_THROW(parse_annotations("", AnnotationFormat::yolo_pose, options),
+               jyppx::liuding::InvalidArgument);
+  options.yolo_bounds = static_cast<YoloBounds>(255);
+  EXPECT_THROW(parse_annotations("", format, options),
+               jyppx::liuding::InvalidArgument);
+}
+
 const char* kVoc =
     R"(<annotation><filename>img.jpg</filename><size><width>20</width>
   <height>10</height></size><object><name>cat</name><difficult>1</difficult>

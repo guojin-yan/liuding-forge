@@ -231,9 +231,13 @@ int main() {
   options.image_path = "a.jpg";
   options.width = 20;
   options.height = 10;
+  options.yolo_bounds =
+      jyppx::liuding::data::image::YoloBounds::rounded_detection;
   const auto index = jyppx::liuding::data::image::parse_annotations(
-      "0 .5 .5 1 1",
+      "0 .5 .5000005 1 1",
       jyppx::liuding::data::image::AnnotationFormat::yolo_detection, options);
+  if (index.images.at(0).objects.at(0).box.value().y_max != options.height)
+    return failed(__LINE__);
   jyppx::liuding::data::image::ManifestReadOptions manifest_options;
   manifest_options.categories = metadata.categories;
   const auto manifest = jyppx::liuding::data::image::parse_manifest(
@@ -260,7 +264,8 @@ int main() {
     namespace im = jyppx::liuding::data::image;
     if (!im::jpeg_decode_backend_available(im::JpegDecodeBackend::stb))
       return failed(__LINE__);
-    if (im::jpeg_decode_backend_available(im::JpegDecodeBackend::libjpeg_turbo)) {
+    if (im::jpeg_decode_backend_available(
+            im::JpegDecodeBackend::libjpeg_turbo)) {
       im::ImageEncodeOptions encode;
       encode.format = im::ImageEncodeFormat::jpeg;
       const auto encoded = im::encode_image(
