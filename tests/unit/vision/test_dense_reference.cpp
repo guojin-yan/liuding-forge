@@ -132,6 +132,36 @@ TEST(DenseReference, OfficialGeometryGpu) {
   if (!torch::cuda::is_available()) GTEST_SKIP();
   Geometry(Device(torch::kCUDA, 0));
 }
+TEST(DenseReference, AnchorLifetimeAndDeviceRoundTripGpu) {
+  if (!torch::cuda::is_available()) GTEST_SKIP();
+  torch::NoGradGuard guard;
+  const Device gpu(torch::kCUDA, 0);
+  for (auto kind : {ex::DenseDetectorKind::fcos_tv_train,
+                    ex::DenseDetectorKind::retinanet_tv_train}) {
+    ex::DenseDetectorOptions options;
+    options.kind = kind;
+    options.num_classes = 3;
+    ex::DenseDetector model(options);
+    model->eval();
+    const auto parameters = model->named_parameters().size();
+    const auto buffers = model->named_buffers().size();
+    auto image = torch::zeros({1, 3, 96, 128});
+    auto cpu = model->forward(image);
+    model->to(gpu);
+    auto held = model->forward(image.to(gpu));
+    EXPECT_TRUE(torch::equal(held[3].cpu(), cpu[3]));
+    EXPECT_TRUE(torch::equal(held[4].cpu(), cpu[4]));
+    auto saved = held[3].clone();
+    model->forward(torch::zeros({1, 3, 128, 96}, image.options().device(gpu)));
+    model->to(torch::kCPU);
+    auto returned = model->forward(image);
+    EXPECT_TRUE(torch::equal(held[3], saved));
+    EXPECT_TRUE(torch::equal(returned[3], cpu[3]));
+    EXPECT_TRUE(torch::equal(returned[4], cpu[4]));
+    EXPECT_EQ(model->named_parameters().size(), parameters);
+    EXPECT_EQ(model->named_buffers().size(), buffers);
+  }
+}
 TEST(DenseReference, NeckInitializationAndOptions) {
   for (bool fcos : {true, false}) {
     ex::DenseDetectorOptions o;

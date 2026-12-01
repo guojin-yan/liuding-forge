@@ -69,13 +69,17 @@ DenseDetectorImpl::DenseDetectorImpl(DenseDetectorOptions o):options_(std::move(
 }
 std::vector<Tensor> DenseDetectorImpl::forward(const Tensor& images){
   if(Reference(options_.kind)&&(images.scalar_type()!=torch::kFloat32||at::autocast::is_autocast_enabled(images.device().type())))throw InvalidArgument("Dense tv_train currently requires FP32 without autocast");
+  // Complete the small blocking transfers before queuing backbone/head work.
+  // Invocation-local handles preserve device migration and avoid shared caches.
+  std::array<Tensor,5> reference_bases;
+  if(Reference(options_.kind))for(I i=0;i<5;++i)reference_bases[i]=reference_bases_[i].to(images.device());
   auto features=pyramid_->forward(images);std::vector<Tensor> logits,reg,ctr,anchors;std::vector<I> counts;
   bool fcos=Fcos(options_.kind);I total=0;
   for(I i=0;i<5;++i){auto f=features[i];I n=f.size(2)*f.size(3)*(fcos?1:9);total+=n;
     if(total>options_.max_anchors||total*options_.num_classes>67108864)throw ResourceExhausted("Dense detector output budget exceeded");
     auto cls=cls_tower_->forward(f),box=box_tower_->forward(f);logits.push_back(Flatten(classes_(cls),options_.num_classes));
     auto r=Flatten(boxes_(box),4);reg.push_back(fcos?torch::relu(r):r);
-    if(fcos)ctr.push_back(Flatten(center_(box),1));anchors.push_back(Reference(options_.kind)?ReferenceAnchors(f.size(2),f.size(3),reference_bases_[i],images):Anchors(f.size(2),f.size(3),8LL<<i,fcos,images));counts.push_back(n);}
+    if(fcos)ctr.push_back(Flatten(center_(box),1));anchors.push_back(Reference(options_.kind)?ReferenceAnchors(f.size(2),f.size(3),reference_bases[i],images):Anchors(f.size(2),f.size(3),8LL<<i,fcos,images));counts.push_back(n);}
   return {torch::cat(logits,1),torch::cat(reg,1),fcos?torch::cat(ctr,1):torch::empty({images.size(0),total,0},images.options()),
           torch::cat(anchors,0),detail::tensor_literals(counts,torch::TensorOptions().dtype(torch::kInt64).device(images.device()))};
 }
