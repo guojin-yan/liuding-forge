@@ -70,6 +70,8 @@ schema2 的 `extension.training_manifest`、`validation_manifest` 指向 `vision
 
 ## 训练策略
 
+YOLOv8、YOLO11、YOLO12 的轴对齐检测、实例分割和姿态配方在匹配时将候选框的每条边扩展到第二级 stride 下限，绕原中心扩展，回归监督仍使用原框；该规则对应保留的 v8.4.177 TAL 定义。它不代表完整官方增强、训练配方或任务精度资格。直接调用 `YoloDetectionOptions` 的默认候选边长策略保持显式控制。
+
 YOLO26 检测配方可用 `yolo26_loss` 显式指定 `box_gain`、`class_gain`、`dfl_gain` 和 `one_to_one_topk`。`fixed_branch_gains:true` 使用独立的 `fixed_many_gain`、`fixed_one_gain`（均默认 1），不随 epoch 递变；不设置该策略时沿用原互补权重调度。该节参与训练和恢复身份，只适用于 YOLO26 检测，不能由权重文件名推断训练配方。
 
 `yolo26_loss.candidate_side_policy` 独立选择候选边长规则。默认 `minimum-second-stride` 将所有小于第二级 stride 的候选边扩展至该值；`first-stride-threshold` 只扩展小于首级 stride 的边，扩展目标同为第二级 stride。前者对应保留的 v8.4.177 TAL 参考，后者对应较早的 `cb13d5f9cfbd6f299da3620c625f81d721dc2849` 完整训练参考。两者均绕中心扩展且不改变回归框。非默认选择绑定恢复身份，不能跨规则精确续训；训练对比须明确各自采用的参考与规则，损失系数、固定分支权重或权重文件名不会隐式选择它。

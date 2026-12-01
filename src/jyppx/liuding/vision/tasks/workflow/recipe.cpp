@@ -1629,13 +1629,20 @@ std::string recipe_identity(const RecipeSpec& r) {
       name.starts_with("yolov8") || name.starts_with("yolo11") ||
       name.starts_with("yolo12") || name.starts_with("yolo26") ||
       name.starts_with("yoloworld_") || name.starts_with("yoloe_");
+  const bool expanded_axis_candidates =
+      (name.starts_with("yolov8") || name.starts_with("yolo11") ||
+       name.starts_with("yolo12")) &&
+      (r.model.task == TaskKind::detect ||
+       r.model.task == TaskKind::instance_segment ||
+       r.model.task == TaskKind::pose);
   if (modern_yolo && r.model.task != TaskKind::classify &&
       static_cast<unsigned>(r.model.task) <=
           static_cast<unsigned>(TaskKind::obb))
     s += name.starts_with("yolo26")
              ? (r.model.task == TaskKind::obb ? "\nyolo26-obb-fp32/v4"
                                               : "\nyolo26-e2e-fp32/v5")
-             : "\nyolo-detection-fp32/v3";
+             : (expanded_axis_candidates ? "\nyolo-detection-fp32/v4"
+                                         : "\nyolo-detection-fp32/v3");
   return sha256_hex(std::as_bytes(std::span(s)));
 }
 }  // namespace jyppx::liuding::vision::tasks

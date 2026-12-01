@@ -11,6 +11,7 @@
 #include <jyppx/liuding/foundation/error.hpp>
 #include <jyppx/liuding/foundation/sha256.hpp>
 #include <jyppx/liuding/training/amp/autocast.hpp>
+#include <jyppx/liuding/vision/models/yolo/model.hpp>
 #include <jyppx/liuding/vision/tasks/task.hpp>
 #include <jyppx/liuding/vision/tasks/workflow/binding.hpp>
 #include <jyppx/liuding/vision/tasks/workflow/recipe.hpp>
@@ -307,6 +308,82 @@ TEST(VisionYoloNumerics, BoundYolo26ExpandsSidesBetweenFirstTwoStridesCpu) {
 TEST(VisionYoloNumerics, BoundYolo26ExpandsSidesBetweenFirstTwoStridesCuda) {
   if (!torch::cuda::is_available()) GTEST_SKIP() << "CUDA device unavailable";
   CheckBoundYolo26CandidateFloor(Device(torch::kCUDA, 0));
+}
+
+TEST(VisionYoloNumerics, LegacyAxisBindingsExpandToSecondStride) {
+  namespace y = models::yolo;
+  std::size_t checked = 0;
+  for (const auto& model : y::model_catalog()) {
+    if (model.capacity != y::Capacity::nano_capacity ||
+        model.family == y::Family::yolo26 ||
+        (model.task != y::Task::detect &&
+         model.task != y::Task::instance_segment &&
+         model.task != y::Task::pose))
+      continue;
+    SCOPED_TRACE(y::describe_model(model).id);
+    const auto definition = y::describe_model(model);
+    t::RecipeSpec recipe;
+    recipe.model.architecture =
+        std::string(model.family == y::Family::v8       ? "yolov8n"
+                    : model.family == y::Family::yolo11 ? "yolo11n"
+                                                        : "yolo12n");
+    recipe.model.variant =
+        std::array{"p5", "p2", "p6", "ghost_p5", "ghost_p2", "ghost_p6"}.at(
+            static_cast<std::size_t>(model.variant));
+    recipe.model.task = static_cast<t::TaskKind>(model.task);
+    recipe.model.num_classes = 1;
+    recipe.training.source = std::filesystem::absolute("annotations.json");
+    const auto binding = t::bind_task(recipe);
+    ASSERT_GE(definition.strides.size(), 2u);
+    EXPECT_DOUBLE_EQ(binding.yolo.detection.assignment_minimum_side,
+                     definition.strides[1]);
+    EXPECT_DOUBLE_EQ(binding.yolo.detection.assignment_small_side_threshold,
+                     0.);
+    EXPECT_FALSE(binding.yolo.end_to_end);
+    ++checked;
+  }
+  EXPECT_GT(checked, 3u);
+}
+
+void CheckBoundLegacyCandidateFloor(const Device& device) {
+  torch::set_num_threads(1);
+  for (const auto* architecture : {"yolov8n", "yolo11n", "yolo12n"}) {
+    SCOPED_TRACE(architecture);
+    t::RecipeSpec recipe;
+    recipe.model.architecture = architecture;
+    recipe.model.num_classes = 1;
+    recipe.training.source = std::filesystem::absolute("annotations.json");
+    const auto binding = t::bind_task(recipe);
+    const auto& options = binding.yolo.detection;
+    const auto raw = torch::ones({1, 65, 21}, torch::kFloat32).to(device);
+    auto prediction = t::decode_yolo_detection(raw, {32, 32}, options);
+    const auto target =
+        torch::tensor({0.f, 0.f, 5.5f, 1.f, 17.f, 7.f}).view({1, 6}).to(device);
+    prediction.boxes = target.slice(1, 2, 6).view({1, 1, 4}).expand({1, 21, 4});
+    prediction.class_scores = torch::full({1, 21, 1}, .5, raw.options());
+    const auto assigned = t::assign_yolo_targets(prediction, target, options);
+    // Independent grid geometry: both sides expand about (11.25,4), admitting
+    // centers (4,4), (12,4), (8,8). Regression keeps the original 11.5x6 box.
+    const auto expected = torch::tensor({0, 1, 16}, torch::kInt64).to(device);
+    EXPECT_TRUE(
+        torch::equal(assigned.foreground[0].nonzero().flatten(), expected));
+    EXPECT_TRUE(
+        torch::equal(assigned.target_indices[0].index_select(0, expected),
+                     torch::zeros({3}, expected.options())));
+    EXPECT_TRUE(torch::equal(assigned.boxes[0].index_select(0, expected),
+                             target.slice(1, 2, 6).expand({3, 4})));
+    EXPECT_TRUE(
+        (assigned.scores[0].index_select(0, expected) > 0).all().item<bool>());
+  }
+}
+
+TEST(VisionYoloNumerics, BoundLegacyExpandsSmallCandidatesCpu) {
+  CheckBoundLegacyCandidateFloor(Device(torch::kCPU));
+}
+
+TEST(VisionYoloNumerics, BoundLegacyExpandsSmallCandidatesCuda) {
+  if (!torch::cuda::is_available()) GTEST_SKIP() << "CUDA device unavailable";
+  CheckBoundLegacyCandidateFloor(Device(torch::kCUDA, 0));
 }
 
 TEST(VisionYoloNumerics, CpuReferenceAndAutocastPreserveFp32) {
@@ -620,6 +697,11 @@ TEST(VisionYoloNumerics, RecipeIdentityBindsOnlyAffectedTrainingSemantics) {
   };
   for (const auto& scenario :
        {std::pair{"yolov8n", t::TaskKind::detect},
+        std::pair{"yolov8n", t::TaskKind::instance_segment},
+        std::pair{"yolov8n", t::TaskKind::pose},
+        std::pair{"yolo11n", t::TaskKind::detect},
+        std::pair{"yolo12n", t::TaskKind::detect},
+        std::pair{"yolo11n", t::TaskKind::obb},
         std::pair{"yolo26n", t::TaskKind::detect},
         std::pair{"yolo26n", t::TaskKind::instance_segment},
         std::pair{"yolo26n", t::TaskKind::pose},
@@ -634,12 +716,23 @@ TEST(VisionYoloNumerics, RecipeIdentityBindsOnlyAffectedTrainingSemantics) {
     recipe.model.task = scenario.second;
     const auto canonical = t::recipe_json(recipe);
     EXPECT_NE(t::recipe_identity(recipe), hash(canonical));
-    EXPECT_EQ(t::recipe_identity(recipe),
-              hash(canonical + (recipe.model.architecture.starts_with("yolo26")
-                                    ? (recipe.model.task == t::TaskKind::obb
-                                           ? "\nyolo26-obb-fp32/v4"
-                                           : "\nyolo26-e2e-fp32/v5")
-                                    : "\nyolo-detection-fp32/v3")));
+    EXPECT_EQ(
+        t::recipe_identity(recipe),
+        hash(canonical +
+             (recipe.model.architecture.starts_with("yolo26")
+                  ? (recipe.model.task == t::TaskKind::obb
+                         ? "\nyolo26-obb-fp32/v4"
+                         : "\nyolo26-e2e-fp32/v5")
+                  : (recipe.model.task != t::TaskKind::obb &&
+                             !recipe.model.architecture.starts_with("yoloe_")
+                         ? "\nyolo-detection-fp32/v4"
+                         : "\nyolo-detection-fp32/v3"))));
+    if (recipe.model.task != t::TaskKind::obb &&
+        (recipe.model.architecture.starts_with("yolov8") ||
+         recipe.model.architecture.starts_with("yolo11") ||
+         recipe.model.architecture.starts_with("yolo12")))
+      EXPECT_NE(t::recipe_identity(recipe),
+                hash(canonical + "\nyolo-detection-fp32/v3"));
     if (recipe.model.architecture.starts_with("yolo26") &&
         recipe.model.task != t::TaskKind::obb)
       EXPECT_NE(t::recipe_identity(recipe),

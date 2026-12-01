@@ -127,11 +127,14 @@ void bind_yolo(const RecipeSpec& r, TaskBinding& b,
       b.yolo.segmentation_loss = r.segmentation_loss;
       b.yolo.segmentation_targets = r.segmentation_targets;
       b.yolo.segmentation_mask_ratio = r.segmentation_mask_ratio;
-      if (b.yolo.generation26 && b.yolo.end_to_end) {
-        b.yolo.one_to_many_initial = .8;
+      // The retained modern axis-aligned TAL reference expands small
+      // candidate sides for every family; regression targets stay unchanged.
+      if (r.model.task != TaskKind::classify &&
+          (r.model.task != TaskKind::obb || b.yolo.generation26))
         b.yolo.detection.assignment_minimum_side =
             d.strides.at(d.strides.size() > 1 ? 1 : 0);
-      }
+      if (b.yolo.generation26 && b.yolo.end_to_end)
+        b.yolo.one_to_many_initial = .8;
       b.yolo.mask_channels = o.mask_channels;
       b.yolo.keypoints = o.keypoints;
       b.yolo.keypoint_dimensions = o.keypoint_dimensions;
