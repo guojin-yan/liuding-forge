@@ -454,7 +454,14 @@ o::OcrRecognizer load_recognizer(const fs::path& weights,
                                  const fs::path& checkpoint,
                                  const Device& device) {
   if (!weights.empty()) {
-    o::PpOcrV6TinyRec model(bytes(read(weights, kImageBytes)));
+    const auto asset = read(weights, o::ppocrv6_tiny_rec_training_weights_bytes);
+    if (asset.size() == o::ppocrv6_tiny_rec_training_weights_bytes) {
+      o::PpOcrV6TinyRecTraining model(bytes(asset));
+      model->to(device);
+      model->eval();
+      return model;
+    }
+    o::PpOcrV6TinyRec model(bytes(asset));
     model->to(device);
     return model;
   }

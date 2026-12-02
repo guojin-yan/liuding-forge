@@ -71,6 +71,7 @@ def main():
         reject([*training, "--init-weights", "init.pdparams"], "rec.json", "init-alias.pdparams")
         reject(["ocr-train", "--checkpoint", "init-alias.pdparams", "--steps", "1",
                 "--init-weights", "init.pdparams"], "rec.json", "rejected-report.json")
+        reject(["ocr-val", "--weights", "init.pdparams"], "rec.json", "init-alias.pdparams")
 
         result = run("ocr-train", "--recipe", "det.json", "--steps", "1",
                      "--checkpoint", "valid.checkpoint", "--output", "training-report.json")

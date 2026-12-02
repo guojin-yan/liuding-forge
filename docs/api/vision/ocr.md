@@ -8,7 +8,7 @@
 liuding-forge-vision ocr --source page.png --det-weights det/inference.pdiparams --rec-weights rec/inference.pdiparams --dictionary ppocrv6_tiny_dict.txt --output lines.json
 ```
 
-结果按读序返回 `lines`。每行含原图像素坐标 `quad`、`detection_score`、UTF-8 `text` 和 `recognition_score`。检测采用 DB，按四边形透视裁切，窄高文本行旋转后送入 CTC 识别器。模型输入为单张原始方向图像。C++ 入口 `PpOcrV6TinyPipeline::recognize` 接收 CPU RGB `uint8[H,W,3]`，可设置 `OcrOptions`。每个模型可独立选择固定部署权重或相应本地 checkpoint，使用 `--det-checkpoint` 或 `--rec-checkpoint` 替换对应权重参数。
+结果按读序返回 `lines`。每行含原图像素坐标 `quad`、`detection_score`、UTF-8 `text` 和 `recognition_score`。检测采用 DB，按四边形透视裁切，窄高文本行旋转后送入 CTC 识别器。模型输入为单张原始方向图像。C++ 入口 `PpOcrV6TinyPipeline::recognize` 接收 CPU RGB `uint8[H,W,3]`，可设置 `OcrOptions`。每个模型可独立选择固定部署权重或相应本地 checkpoint，使用 `--det-checkpoint` 或 `--rec-checkpoint` 替换对应权重参数。`--rec-weights` 也可直接使用下述固定识别训练权重。
 
 整图流水线对 DB 最小外接矩形做连续扩张，随后将顶点舍入到原图像素。与使用整数多边形偏移的 PaddleOCR DB 后处理对照时，应分别比较解码后的像素、检测概率图和裁切框。JPEG 解码差异可能改变临界框的取舍，裁切框的像素级差异也可能改变转写。
 
@@ -75,9 +75,10 @@ liuding-forge-vision ocr-eval --manifest pages.json --det-weights det/inference.
 liuding-forge-vision ocr-train --recipe train.json --init-weights PP-OCRv6_tiny_rec_pretrained.pdparams --checkpoint pause.checkpoint --steps 20
 liuding-forge-vision ocr-train --recipe train.json --resume pause.checkpoint --checkpoint last.checkpoint
 liuding-forge-vision ocr-val --recipe validation.json --checkpoint last.checkpoint --output metrics.json
+liuding-forge-vision ocr-val --recipe validation.json --weights PP-OCRv6_tiny_rec_pretrained.pdparams --output baseline.json
 ```
 
-分段训练在命令成功结束时原子发布 checkpoint。续训要求配方、标注、图像内容和设备身份一致，恢复模型及缓冲区、Adam、进程 RNG 和更新游标。训练内核受后端确定性约束。验证使用单独清单，可用 `--weights inference.pdiparams` 评估对应任务的固定官方权重。识别输出字典字符的 CER 与整行精确匹配率，检测按四边形 IoU 大于 0.5 作一次匹配并报告 precision、recall、Hmean。忽略区域覆盖超过预测框面积一半时剔除该预测。该评估口径需与具体数据集的官方评估器分别报告。
+分段训练在命令成功结束时原子发布 checkpoint。续训要求配方、标注、图像内容和设备身份一致，恢复模型及缓冲区、Adam、进程 RNG 和更新游标。训练内核受后端确定性约束。验证使用单独清单，可用 `--weights inference.pdiparams` 评估对应任务的固定官方部署权重。识别验证也接受固定 `.pdparams` 训练权重，以评估模式运行 CTC 并核验完整文件身份。识别输出字典字符的 CER 与整行精确匹配率，检测按四边形 IoU 大于 0.5 作一次匹配并报告 precision、recall、Hmean。忽略区域覆盖超过预测框面积一半时剔除该预测。该评估口径需与具体数据集的官方评估器分别报告。
 
 使用 `--output` 写入训练或验证报告时，报告路径须与配方、清单、图像、识别字典和使用的模型文件各自独立。命令也会拒绝通过硬链接指向这些输入。
 

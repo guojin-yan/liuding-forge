@@ -11,6 +11,7 @@ namespace jyppx::liuding::models::ocr {
 
 inline constexpr auto ppocrv6_tiny_nrtr_classes = ppocrv6_tiny_rec_classes + 3;
 inline constexpr auto ppocrv6_tiny_paddle_3_7_nrtr_classes = ppocrv6_tiny_rec_classes + 4;
+inline constexpr std::size_t ppocrv6_tiny_rec_training_weights_bytes = 71528759;
 inline constexpr std::string_view ppocrv6_tiny_rec_training_weights_sha256 =
     "960cb4aa5276e3ac235b7f671fb8c9a7c1c1423617da0f96da66a33d0ed53f84";
 inline constexpr std::int64_t ppocrv6_tiny_max_label_tokens = 25;

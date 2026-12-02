@@ -268,13 +268,13 @@ int Run(const std::vector<std::string>& argv) {
            "--sha256 HASH [--output mapping.json]\n"
 #ifdef JYPPX_VISION_CLI_OCR
            "  ocr --source image.jpg --dictionary dict.txt --det-weights det.pdiparams "
-           "--rec-weights rec.pdiparams [--device cpu --output result.json]\n"
+           "--rec-weights rec.pdiparams|rec.pdparams [--device cpu --output result.json]\n"
            "  ocr-eval --manifest pages.json --dictionary dict.txt --det-weights det.pdiparams "
-           "--rec-weights rec.pdiparams [--device cpu --output metrics.json]\n"
+           "--rec-weights rec.pdiparams|rec.pdparams [--device cpu --output metrics.json]\n"
            "  ocr-train --recipe ocr.json --checkpoint last.checkpoint "
            "[--resume previous.checkpoint | --init-weights recognition.pdparams] "
            "[--steps N --output metrics.json]\n"
-           "  ocr-val --recipe ocr-val.json (--checkpoint last.checkpoint | --weights inference.pdiparams) [--output metrics.json]\n"
+           "  ocr-val --recipe ocr-val.json (--checkpoint last.checkpoint | --weights model-weights) [--output metrics.json]\n"
 #endif
         ;
     return 0;

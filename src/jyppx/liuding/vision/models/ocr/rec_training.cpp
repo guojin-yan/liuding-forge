@@ -48,7 +48,7 @@ constexpr std::array<TrainingWeight, 290> kTrainingWeights{{
 void load_training_weights(torch::nn::Module& model,
                            std::span<const std::byte> weights) {
   static_assert(std::endian::native == std::endian::little && sizeof(float) == 4);
-  if (weights.size() != 71528759 ||
+  if (weights.size() != ppocrv6_tiny_rec_training_weights_bytes ||
       sha256_hex(weights) != ppocrv6_tiny_rec_training_weights_sha256) {
     throw CompatibilityError("PP-OCRv6 tiny recognition training weight identity mismatch");
   }
