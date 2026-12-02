@@ -35,6 +35,7 @@ namespace {
 
 TEST(PpOcrTiny, RejectsUnpinnedAssets) {
   const std::span<const std::byte> empty{};
+  EXPECT_THROW(PpOcrV6TinyRecTrainingImpl{empty}, CompatibilityError);
   EXPECT_THROW(PpOcrV6TinyRecImpl{empty}, CompatibilityError);
   EXPECT_THROW(PpOcrV6TinyDetImpl{empty}, CompatibilityError);
   EXPECT_THROW(PpOcrV6TinyDictionary{empty}, CompatibilityError);
@@ -100,16 +101,28 @@ TEST(PpOcrTiny, PaddleNrtrTraining) {
   at::set_num_threads(1);
   torch::manual_seed(72);
   PpOcrV6TinyRecTraining legacy;
-  PpOcrV6TinyRecTraining model(PpOcrV6TinyNrtrMode::paddle);
+  PpOcrV6TinyRecTraining paddle(PpOcrV6TinyNrtrMode::paddle);
+  PpOcrV6TinyRecTraining model(PpOcrV6TinyNrtrMode::paddle_3_7);
   const auto legacy_parameters = legacy->named_parameters();
+  const auto paddle_parameters = paddle->named_parameters();
   const auto parameters = model->named_parameters();
   ASSERT_TRUE(legacy_parameters.contains("nrtr_memory.bias"));
+  EXPECT_FALSE(paddle_parameters.contains("nrtr_memory.bias"));
   EXPECT_FALSE(parameters.contains("nrtr_memory.bias"));
   EXPECT_EQ(legacy_parameters.size(), parameters.size() + 1);
+  EXPECT_EQ(paddle_parameters.size(), parameters.size());
   for (const auto& parameter : parameters) {
     const auto* original = legacy_parameters.find(parameter.key());
     ASSERT_NE(original, nullptr) << parameter.key();
-    EXPECT_EQ(original->sizes(), parameter.value().sizes()) << parameter.key();
+    const auto* previous_paddle = paddle_parameters.find(parameter.key());
+    ASSERT_NE(previous_paddle, nullptr) << parameter.key();
+    EXPECT_EQ(original->sizes(), previous_paddle->sizes()) << parameter.key();
+    if (parameter.key() == "nrtr_embedding.weight" || parameter.key() == "nrtr_word.weight") {
+      EXPECT_EQ(original->size(0), ppocrv6_tiny_nrtr_classes);
+      EXPECT_EQ(parameter.value().size(0), ppocrv6_tiny_paddle_3_7_nrtr_classes);
+    } else {
+      EXPECT_EQ(original->sizes(), parameter.value().sizes()) << parameter.key();
+    }
   }
 
   const auto images = torch::rand({2, 3, 48, 64});
@@ -129,6 +142,7 @@ TEST(PpOcrTiny, PaddleNrtrTraining) {
   torch::manual_seed(19);
   const auto output = model->forward(images, targets);
   ASSERT_EQ(output.nrtr_logits.size(1), 4);
+  ASSERT_EQ(output.nrtr_logits.size(2), ppocrv6_tiny_paddle_3_7_nrtr_classes);
   EXPECT_TRUE(torch::equal(output.nrtr_logits, expected));
   const auto loss = ppocrv6_tiny_rec_loss(output, targets);
   ASSERT_TRUE(loss.total.isfinite().item<bool>());

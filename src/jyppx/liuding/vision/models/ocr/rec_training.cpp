@@ -5,6 +5,7 @@
 #include "lcnet_training.hpp"
 
 #include <jyppx/liuding/foundation/error.hpp>
+#include <jyppx/liuding/foundation/sha256.hpp>
 #include <jyppx/liuding/vision/models/ocr/rec_training.hpp>
 
 #include <torch/nn/modules/batchnorm.h>
@@ -15,7 +16,9 @@
 #include <torch/nn/init.h>
 
 #include <array>
+#include <bit>
 #include <cmath>
+#include <cstring>
 #include <limits>
 #include <vector>
 
@@ -30,6 +33,56 @@ constexpr double kDropout = 0.1;
 
 using detail::BackboneBlock;
 using detail::ConvNorm;
+
+enum class Layout { identity, transpose, position_slice };
+struct TrainingWeight {
+  const char* name;
+  std::size_t offset;
+  std::size_t bytes;
+  Layout layout;
+};
+constexpr std::array<TrainingWeight, 290> kTrainingWeights{{
+#include "rec_training_weights.inc"
+}};
+
+void load_training_weights(torch::nn::Module& model,
+                           std::span<const std::byte> weights) {
+  static_assert(std::endian::native == std::endian::little && sizeof(float) == 4);
+  if (weights.size() != 71528759 ||
+      sha256_hex(weights) != ppocrv6_tiny_rec_training_weights_sha256) {
+    throw CompatibilityError("PP-OCRv6 tiny recognition training weight identity mismatch");
+  }
+  torch::NoGradGuard guard;
+  const auto parameters = model.named_parameters();
+  const auto buffers = model.named_buffers();
+  if (parameters.size() + buffers.size() != kTrainingWeights.size() + 38)
+    throw InternalError("Incomplete PP-OCRv6 recognition training state inventory");
+  for (const auto& field : kTrainingWeights) {
+    const auto* destination = parameters.find(field.name);
+    if (!destination) destination = buffers.find(field.name);
+    if (!destination || field.offset > weights.size() ||
+        field.bytes > weights.size() - field.offset) {
+      throw InternalError("Invalid PP-OCRv6 recognition training weight mapping");
+    }
+    const auto source = weights.subspan(field.offset, field.bytes);
+    if (field.layout == Layout::position_slice) {
+      // Paddle stores [positions,1,384], so the first 26 rows have the same
+      // contiguous representation as the native [1,26,384] buffer.
+      if (source.size() < destination->nbytes())
+        throw InternalError("Invalid PP-OCRv6 recognition position mapping");
+    } else if (source.size() != destination->nbytes()) {
+      throw InternalError("Invalid PP-OCRv6 recognition training tensor extent");
+    }
+    if (field.layout == Layout::transpose) {
+      auto transposed = torch::empty({destination->size(1), destination->size(0)},
+                                     destination->options());
+      std::memcpy(transposed.data_ptr<float>(), source.data(), source.size());
+      destination->copy_(transposed.t());
+    } else {
+      std::memcpy(destination->data_ptr<float>(), source.data(), destination->nbytes());
+    }
+  }
+}
 
 struct NrtrBlock : torch::nn::Module {
   NrtrBlock() {
@@ -135,7 +188,9 @@ void verify_image(const Tensor& image, bool training) {
 
 struct PpOcrV6TinyRecTrainingImpl::Impl {
   Impl(PpOcrV6TinyRecTrainingImpl& owner, PpOcrV6TinyNrtrMode nrtr_mode)
-      : paddle_nrtr(nrtr_mode == PpOcrV6TinyNrtrMode::paddle) {
+      : paddle_nrtr(nrtr_mode != PpOcrV6TinyNrtrMode::legacy) {
+    const auto classes = nrtr_mode == PpOcrV6TinyNrtrMode::paddle_3_7
+        ? ppocrv6_tiny_paddle_3_7_nrtr_classes : ppocrv6_tiny_nrtr_classes;
     stem1 = owner.register_module("stem1", std::make_shared<ConvNorm>(
         torch::nn::Conv2dOptions(3, 24, 3).stride(2).padding(1)));
     stem2 = owner.register_module("stem2", std::make_shared<ConvNorm>(
@@ -158,14 +213,14 @@ struct PpOcrV6TinyRecTrainingImpl::Impl {
     memory = owner.register_module("nrtr_memory", torch::nn::Linear(
         torch::nn::LinearOptions(160, kDim).bias(!paddle_nrtr)));
     embedding = owner.register_module("nrtr_embedding", torch::nn::Embedding(
-        torch::nn::EmbeddingOptions(ppocrv6_tiny_nrtr_classes, kDim).padding_idx(0)));
+        torch::nn::EmbeddingOptions(classes, kDim).padding_idx(0)));
     torch::nn::init::normal_(embedding->weight, 0, 1.0 / std::sqrt(static_cast<double>(kDim)));
     for (int layer = 0; layer < 4; ++layer) {
       decoder.push_back(owner.register_module("nrtr_layer" + std::to_string(layer),
                                                std::make_shared<NrtrBlock>()));
     }
     word = owner.register_module("nrtr_word", torch::nn::Linear(
-        torch::nn::LinearOptions(kDim, ppocrv6_tiny_nrtr_classes).bias(false)));
+        torch::nn::LinearOptions(kDim, classes).bias(false)));
     torch::nn::init::xavier_normal_(word->weight);
     const auto positions = torch::arange(ppocrv6_tiny_max_label_tokens + 1, torch::kFloat32).unsqueeze(1);
     const auto exponent = torch::arange(0, kDim, 2, torch::kFloat32) * (-std::log(10000.0) / kDim);
@@ -241,6 +296,12 @@ PpOcrV6TinyRecTrainingImpl::PpOcrV6TinyRecTrainingImpl()
 
 PpOcrV6TinyRecTrainingImpl::PpOcrV6TinyRecTrainingImpl(PpOcrV6TinyNrtrMode nrtr_mode)
     : impl_(std::make_unique<Impl>(*this, nrtr_mode)) {}
+
+PpOcrV6TinyRecTrainingImpl::PpOcrV6TinyRecTrainingImpl(std::span<const std::byte> paddle_weights)
+    : PpOcrV6TinyRecTrainingImpl(PpOcrV6TinyNrtrMode::paddle_3_7) {
+  load_training_weights(*this, paddle_weights);
+}
+
 PpOcrV6TinyRecTrainingImpl::~PpOcrV6TinyRecTrainingImpl() = default;
 
 RecognitionTrainingOutput PpOcrV6TinyRecTrainingImpl::forward(
@@ -266,7 +327,9 @@ RecognitionLoss ppocrv6_tiny_rec_loss(const RecognitionTrainingOutput& output,
   if (!ctc.defined() || ctc.dim() != 3 || ctc.size(1) != kSteps ||
       ctc.size(2) != ppocrv6_tiny_rec_classes || ctc.scalar_type() != torch::kFloat32 ||
       !nrtr.defined() || nrtr.dim() != 3 || nrtr.size(0) != ctc.size(0) ||
-      nrtr.size(2) != ppocrv6_tiny_nrtr_classes || nrtr.scalar_type() != torch::kFloat32 ||
+      (nrtr.size(2) != ppocrv6_tiny_nrtr_classes &&
+       nrtr.size(2) != ppocrv6_tiny_paddle_3_7_nrtr_classes) ||
+      nrtr.scalar_type() != torch::kFloat32 ||
       nrtr.device() != ctc.device()) {
     throw InvalidArgument("Invalid PP-OCRv6 recognition logits");
   }
@@ -280,7 +343,7 @@ RecognitionLoss ppocrv6_tiny_rec_loss(const RecognitionTrainingOutput& output,
   const auto log_prob = nrtr.log_softmax(2);
   const auto chosen = log_prob.gather(2, labels.unsqueeze(2)).squeeze(2);
   const auto other = log_prob.sum(2) - chosen;
-  const auto nrtr_loss = (-0.9 * chosen - (0.1 / (ppocrv6_tiny_nrtr_classes - 1)) * other)
+  const auto nrtr_loss = (-0.9 * chosen - (0.1 / (nrtr.size(2) - 1)) * other)
                              .masked_select(labels != 0).mean();
   return {ctc_loss + nrtr_loss, ctc_loss, nrtr_loss};
 }

@@ -89,7 +89,8 @@ o::PpOcrV6TinyNrtrMode parse_nrtr_mode(const Json& json) {
   const auto mode = json.value("nrtr_mode", std::string("legacy"));
   if (mode == "legacy") return o::PpOcrV6TinyNrtrMode::legacy;
   if (mode == "paddle") return o::PpOcrV6TinyNrtrMode::paddle;
-  throw j::InvalidArgument("OCR nrtr_mode must be legacy or paddle");
+  if (mode == "paddle_3_7") return o::PpOcrV6TinyNrtrMode::paddle_3_7;
+  throw j::InvalidArgument("OCR nrtr_mode must be legacy, paddle, or paddle_3_7");
 }
 
 struct Recipe {
@@ -118,6 +119,7 @@ struct Recipe {
                 {"dictionary_sha256",
                  recognition ? j::sha256_hex(bytes(dictionary)) : ""}};
     if (nrtr_mode == o::PpOcrV6TinyNrtrMode::paddle) result["nrtr_mode"] = "paddle";
+    if (nrtr_mode == o::PpOcrV6TinyNrtrMode::paddle_3_7) result["nrtr_mode"] = "paddle_3_7";
     return result;
   }
 };
@@ -629,12 +631,19 @@ Json evaluate_pages(
 
 Json train(const fs::path& path, const Json& specification,
            const fs::path& checkpoint, const fs::path& resume,
-           std::uint64_t steps, const fs::path& output) {
+           const fs::path& initial_weights, std::uint64_t steps,
+           const fs::path& output) {
   const auto recipe = parse_recipe(path, specification);
+  if (!initial_weights.empty() &&
+      (!resume.empty() || recipe.nrtr_mode != o::PpOcrV6TinyNrtrMode::paddle_3_7)) {
+    throw j::InvalidArgument(
+        "OCR --init-weights requires a paddle_3_7 recognition recipe without --resume");
+  }
   const auto data = load_dataset(recipe, output);
   require_distinct_output(checkpoint, path);
   require_distinct_output(checkpoint, recipe.manifest);
   require_distinct_output(checkpoint, recipe.dictionary_path);
+  require_distinct_output(checkpoint, initial_weights);
   // An existing destination must either be the explicit resume input or be
   // left untouched. The archive serializes concurrent publication requests.
   if (fs::exists(checkpoint) &&
@@ -654,7 +663,9 @@ Json train(const fs::path& path, const Json& specification,
   if (recipe.recognition) {
     dictionary =
         std::make_unique<o::PpOcrV6TinyDictionary>(bytes(recipe.dictionary));
-    rec = o::PpOcrV6TinyRecTraining(recipe.nrtr_mode);
+    rec = initial_weights.empty()
+        ? o::PpOcrV6TinyRecTraining(recipe.nrtr_mode)
+        : o::PpOcrV6TinyRecTraining(bytes(read(initial_weights, 80U << 20)));
     model = rec.ptr();
   } else {
     det = o::PpOcrV6TinyDetTraining();
@@ -665,6 +676,9 @@ Json train(const fs::path& path, const Json& specification,
   torch::optim::Adam optimizer(model->parameters(),
                                torch::optim::AdamOptions(recipe.learning_rate));
   std::uint64_t start = 0;
+  Json initialization;
+  if (!initial_weights.empty())
+    initialization = o::ppocrv6_tiny_rec_training_weights_sha256;
   if (!resume.empty()) {
     Checkpoint saved(resume);
     if (saved.metadata.at("recipe") != identity ||
@@ -674,6 +688,8 @@ Json train(const fs::path& path, const Json& specification,
     start = saved.metadata.at("next_step").get<std::uint64_t>();
     if (start >= total)
       throw j::InvalidArgument("OCR checkpoint has no pending updates");
+    if (saved.metadata.contains("initial_weights_sha256"))
+      initialization = saved.metadata.at("initial_weights_sha256");
     saved.load(model, recipe.recognition ? "rec" : "det", recipe.device,
                &optimizer);
   }
@@ -735,6 +751,8 @@ Json train(const fs::path& path, const Json& specification,
   Json metadata{{"recipe", identity},
                 {"dataset_sha256", data.identity},
                 {"next_step", end}};
+  if (!initialization.is_null())
+    metadata["initial_weights_sha256"] = std::move(initialization);
   save(checkpoint, metadata, model, optimizer, gpu);
   metadata["completed"] = end == total;
   metadata["last_loss"] = last_loss;

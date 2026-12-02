@@ -60,17 +60,19 @@ liuding-forge-vision ocr-eval --manifest pages.json --det-weights det/inference.
 可从 [检测配方](../../../recipes/vision/suite/ppocrv6-tiny-det.json) 或 [识别配方](../../../recipes/vision/suite/ppocrv6-tiny-rec.json) 开始。`manifest` 与 `dictionary` 相对配方解析。
 
 ```json
-{"schema_version":1,"task":"rec","nrtr_mode":"paddle","manifest":"lines.json","dictionary":"ppocrv6_tiny_dict.txt","device":"cpu","height":48,"width":320,"batch":2,"epochs":10,"seed":42,"learning_rate":0.001}
+{"schema_version":1,"task":"rec","nrtr_mode":"paddle_3_7","manifest":"lines.json","dictionary":"ppocrv6_tiny_dict.txt","device":"cpu","height":48,"width":320,"batch":2,"epochs":10,"seed":42,"learning_rate":0.001}
 ```
 
-识别模板的 `"nrtr_mode":"paddle"` 使用无偏置的 NRTR 内存投影，padding 的嵌入输出为零。已有识别配方省略该字段或显式使用 `"legacy"`，可续训对应旧检查点。续训要求两端模式一致。`ocr-val` 和整图推理从所用识别检查点读取模式。直接使用 C++ 时，通过 `PpOcrV6TinyRecTraining(PpOcrV6TinyNrtrMode::paddle)` 选择该模式，无参构造保持 `legacy`。
+识别模板的 `"nrtr_mode":"paddle_3_7"` 使用 6910 类 NRTR、无偏置的内存投影和返回零的 padding 嵌入。已有配方的 `"paddle"` 继续用原 6909 类布局，省略字段或显式使用 `"legacy"` 则选原带偏置的 6909 类布局。续训要求模式一致。`ocr-val` 和整图推理从识别检查点读取模式。直接使用 C++ 时，训练模型构造函数接收模式枚举、固定权重的完整字节，或无参选择 `legacy`。
+
+`ocr-train --init-weights PP-OCRv6_tiny_rec_pretrained.pdparams` 在 `paddle_3_7` 配方下加载固定官方识别训练权重后新建 Adam，适用于微调。该文件为 71,528,759 字节，SHA-256 为 `960cb4aa5276e3ac235b7f671fb8c9a7c1c1423617da0f96da66a33d0ed53f84`。C++ 校验完整文件后加载张量；恢复时使用 `--resume`，只需已生成的检查点和同一配方。训练初始化当前覆盖此识别资产。 [官方发布页](https://github.com/PaddlePaddle/PaddleOCR/blob/b03f46425e8ff4442b268ce449e3eef758146cd4/docs/version3.x/module_usage/text_recognition.md) · [训练权重](https://paddle-model-ecology.bj.bcebos.com/paddlex/official_pretrained_model/PP-OCRv6_tiny_rec_pretrained.pdparams)
 
 识别清单使用 `[{"image":"line.png","text":"OCR 文本"}]`。行标签支持固定字典内的字符，最多 25 个，且须能在 40 个 CTC 时间步内对齐。检测配方设 `task` 为 `det`，省略 `dictionary`，画布宽高为 64 到 4000 内的 32 倍数。检测清单使用 `[{"image":"page.png","boxes":[{"quad":[[12,8],[90,8],[90,28],[12,28]],"ignore":false}]}]`，四边形沿边界顺序排列，坐标属于解码后的原图。两种清单的图片路径均相对清单解析。
 
 `.txt` 清单也可使用 PaddleOCR 常用格式。每行是图像路径、制表符及文字标签，检测标签改为由 `points` 和 `transcription` 组成的 JSON 数组。`transcription` 为 `###` 的区域参与忽略掩码，`points` 须为有序凸四边形。
 
 ```powershell
-liuding-forge-vision ocr-train --recipe train.json --checkpoint pause.checkpoint --steps 20
+liuding-forge-vision ocr-train --recipe train.json --init-weights PP-OCRv6_tiny_rec_pretrained.pdparams --checkpoint pause.checkpoint --steps 20
 liuding-forge-vision ocr-train --recipe train.json --resume pause.checkpoint --checkpoint last.checkpoint
 liuding-forge-vision ocr-val --recipe validation.json --checkpoint last.checkpoint --output metrics.json
 ```

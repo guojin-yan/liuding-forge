@@ -34,7 +34,9 @@ nlohmann::json evaluate_pages(
 nlohmann::json train(const std::filesystem::path& recipe,
                      const nlohmann::json& specification,
                      const std::filesystem::path& checkpoint,
-                     const std::filesystem::path& resume, std::uint64_t steps,
+                     const std::filesystem::path& resume,
+                     const std::filesystem::path& initial_weights,
+                     std::uint64_t steps,
                      const std::filesystem::path& output);
 
 nlohmann::json validate(const std::filesystem::path& recipe,

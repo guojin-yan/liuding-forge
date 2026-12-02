@@ -10,6 +10,9 @@
 namespace jyppx::liuding::models::ocr {
 
 inline constexpr auto ppocrv6_tiny_nrtr_classes = ppocrv6_tiny_rec_classes + 3;
+inline constexpr auto ppocrv6_tiny_paddle_3_7_nrtr_classes = ppocrv6_tiny_rec_classes + 4;
+inline constexpr std::string_view ppocrv6_tiny_rec_training_weights_sha256 =
+    "960cb4aa5276e3ac235b7f671fb8c9a7c1c1423617da0f96da66a33d0ed53f84";
 inline constexpr std::int64_t ppocrv6_tiny_max_label_tokens = 25;
 
 struct RecognitionTargets {
@@ -24,7 +27,7 @@ RecognitionTargets encode_recognition_targets(
 
 struct RecognitionTrainingOutput {
   Tensor ctc_logits;   ///< [B,40,6906] during training.
-  Tensor nrtr_logits;  ///< [B,1+max(lengths),6909] during training.
+  Tensor nrtr_logits;  ///< [B,1+max(lengths),6909 or 6910] during training.
 };
 
 struct RecognitionLoss {
@@ -33,17 +36,25 @@ struct RecognitionLoss {
   Tensor nrtr;
 };
 
-/** @brief NRTR memory projection and padding semantics for recognition training. */
+/** @brief NRTR graph and checkpoint layout for recognition training. */
 enum class PpOcrV6TinyNrtrMode {
   legacy,  ///< Original projection bias and embedding lookup.
   paddle,  ///< Bias-free projection and zero output for padding lookups.
+  paddle_3_7,  ///< Paddle training layout with 6910 logits.
 };
 
-/** @brief Randomly initialized PP-OCRv6 tiny recognition training graph. */
+/** @brief PP-OCRv6 tiny recognition training graph. */
 class PpOcrV6TinyRecTrainingImpl final : public torch::nn::Module {
  public:
   PpOcrV6TinyRecTrainingImpl();
   explicit PpOcrV6TinyRecTrainingImpl(PpOcrV6TinyNrtrMode nrtr_mode);
+  /** @brief Initializes the Paddle 3.7 graph on CPU from the pinned training asset.
+   *
+   * Copies all mapped parameters and buffers and leaves batch counters at zero.
+   * The caller owns the input bytes and may release them after construction.
+   * Throws CompatibilityError if the asset identity differs.
+   */
+  explicit PpOcrV6TinyRecTrainingImpl(std::span<const std::byte> paddle_weights);
   ~PpOcrV6TinyRecTrainingImpl() override;
   RecognitionTrainingOutput forward(const Tensor& images,
                                     const RecognitionTargets& targets);

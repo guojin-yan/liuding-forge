@@ -49,8 +49,10 @@ def main():
         })
         write("rec.json", {
             "schema_version": 1, "task": "rec", "manifest": "recognition.json",
-            "dictionary": "dict.txt", "device": "cpu",
+            "dictionary": "dict.txt", "device": "cpu", "nrtr_mode": "paddle_3_7",
         })
+        (root / "init.pdparams").write_bytes(b"training weight input")
+        os.link(root / "init.pdparams", root / "init-alias.pdparams")
         inputs = {path: path.read_bytes() for path in root.iterdir()}
         training = ["ocr-train", "--checkpoint", "rejected.checkpoint", "--steps", "1"]
         validation = ["ocr-val", "--checkpoint", "valid.checkpoint"]
@@ -66,6 +68,9 @@ def main():
         for output in ("detection.json", "image-alias.png"):
             reject(training, "det.json", output)
         reject(training, "rec.json", "dict.txt")
+        reject([*training, "--init-weights", "init.pdparams"], "rec.json", "init-alias.pdparams")
+        reject(["ocr-train", "--checkpoint", "init-alias.pdparams", "--steps", "1",
+                "--init-weights", "init.pdparams"], "rec.json", "rejected-report.json")
 
         result = run("ocr-train", "--recipe", "det.json", "--steps", "1",
                      "--checkpoint", "valid.checkpoint", "--output", "training-report.json")

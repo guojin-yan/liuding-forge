@@ -272,7 +272,8 @@ int Run(const std::vector<std::string>& argv) {
            "  ocr-eval --manifest pages.json --dictionary dict.txt --det-weights det.pdiparams "
            "--rec-weights rec.pdiparams [--device cpu --output metrics.json]\n"
            "  ocr-train --recipe ocr.json --checkpoint last.checkpoint "
-           "[--resume previous.checkpoint --steps N --output metrics.json]\n"
+           "[--resume previous.checkpoint | --init-weights recognition.pdparams] "
+           "[--steps N --output metrics.json]\n"
            "  ocr-val --recipe ocr-val.json (--checkpoint last.checkpoint | --weights inference.pdiparams) [--output metrics.json]\n"
 #endif
         ;
@@ -315,17 +316,18 @@ int Run(const std::vector<std::string>& argv) {
     const auto weights = training ? std::filesystem::path{} : Path(args.take("weights"));
     const auto output = args.take("output");
     const auto resume = training ? Path(args.take("resume")) : std::filesystem::path{};
+    const auto initial_weights = training ? Path(args.take("init-weights")) : std::filesystem::path{};
     const auto steps = training ? args.number("steps", UINT64_MAX) : 0;
     args.check();
     if (training && steps == 0) throw j::InvalidArgument("OCR step limit must be positive");
     if (!training && checkpoint.empty() == weights.empty())
       throw j::InvalidArgument("OCR validation requires either --checkpoint or --weights");
-    for (const auto& input : {recipe, checkpoint, resume, weights})
+    for (const auto& input : {recipe, checkpoint, resume, weights, initial_weights})
       vision_ocr_cli::require_distinct_output(Path(output), input);
     const auto specification = J::parse(Read(recipe));
     const auto result = training
         ? vision_ocr_cli::train(recipe, specification, checkpoint, resume,
-                                steps, Path(output))
+                                initial_weights, steps, Path(output))
         : vision_ocr_cli::validate(recipe, specification, checkpoint, weights,
                                    Path(output));
     Emit(result.dump(2), output);
