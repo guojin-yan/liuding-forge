@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+- 视觉 CLI 新增 `ocr-eval`，可用 JSON 或 PaddleOCR TSV 清单评估整图 OCR，报告定位与文字同时正确时的端到端指标。
+
 - 可选 `models_ocr` 组件提供 PP-OCRv6 tiny 原生检测和识别、固定官方 Paddle 部署权重与 UTF-8 CTC 解码。启用 OCR OpenCV 后，统一视觉 CLI 支持整图 OCR、检测和识别训练、续训及评估。
 
 - 新增原生 `mask_rcnn_resnet50_fpn` 两阶段实例分割，提供 C++ 模型、五项训练损失、最终回归框上的掩码推理、schema2 COCO 配方与统一训练/评估入口。当前限定 FP32，随机初始化；未授 torchvision 完整权重兼容、任务精度或 ONNX 导出资格。

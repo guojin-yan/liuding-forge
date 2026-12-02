@@ -10,6 +10,16 @@ liuding-forge-vision ocr --source page.png --det-weights det/inference.pdiparams
 
 结果按读序返回 `lines`。每行含原图像素坐标 `quad`、`detection_score`、UTF-8 `text` 和 `recognition_score`。检测采用 DB，按四边形透视裁切，窄高文本行旋转后送入 CTC 识别器。模型输入为单张原始方向图像。C++ 入口 `PpOcrV6TinyPipeline::recognize` 接收 CPU RGB `uint8[H,W,3]`，可设置 `OcrOptions`。每个模型可独立选择固定部署权重或相应本地 checkpoint，使用 `--det-checkpoint` 或 `--rec-checkpoint` 替换对应权重参数。
 
+## 整图评估
+
+```powershell
+liuding-forge-vision ocr-eval --manifest pages.json --det-weights det/inference.pdiparams --rec-weights rec/inference.pdiparams --dictionary ppocrv6_tiny_dict.txt --output metrics.json
+```
+
+命令支持与整图推理相同的设备和权重参数。JSON 清单每页包含一张图和原图坐标标注。例如 `[{"image":"page.png","boxes":[{"quad":[[12,8],[90,8],[90,28],[12,28]],"text":"OCR"}]}]`。图片路径相对清单解析。区域可加 `"ignore":true`，忽略区域可省略文字，其他区域必须提供非空文字。也支持 `.txt` 的 PaddleOCR 检测清单，其中 `transcription` 为 `###` 的区域视为忽略。
+
+结果包含页面数、清单和图片内容的 `dataset_sha256`，以及 `localization` 和 `end_to_end` 的匹配数、预测数、标注数、precision、recall 和 Hmean。按流水线读序处理预测，先剔除与任一忽略区重叠超过预测面积一半的框，再与 IoU 大于 0.5 的未匹配标注作最大 IoU 匹配，平手按标注顺序。端到端命中还要求整行文字逐字相等，保留大小写与空格。报告另含成功定位的匹配对上的整行精确匹配率。分母为零时对应指标为零。该命令使用 Liuding Forge 的计分口径，各数据集的官方结果需用相应官方评估器单独报告。
+
 ## 模型接口
 
 `PpOcrV6TinyDet` 和 `create_ppocrv6_tiny_det` 接收检测 `inference.pdiparams` 的完整字节。模型输入为 BGR FP32 `[B,3,H,W]`，两边为 32 的倍数。调用 `prepare_ocr_detection` 可取得已按通道归一化的输入。输出为 `[B,1,H,W]` 的文本区域概率。

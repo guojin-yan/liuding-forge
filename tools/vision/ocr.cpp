@@ -166,6 +166,7 @@ struct Example {
   std::string digest;
   std::string text;
   std::vector<o::TextAnnotation> boxes;
+  std::vector<std::string> transcriptions;
 };
 
 double area(const std::array<o::OcrPoint, 4>& quad) {
@@ -186,8 +187,10 @@ struct Dataset {
   std::string identity;
 };
 
+enum class ManifestKind { recognition, detection, pages };
+
 Json parse_manifest(const fs::path& path, std::string_view source,
-                    bool recognition) {
+                    ManifestKind kind) {
   if (source.starts_with("\xEF\xBB\xBF")) source.remove_prefix(3);
   if (path.extension() != ".txt") return Json::parse(source);
   auto result = Json::array();
@@ -202,7 +205,7 @@ Json parse_manifest(const fs::path& path, std::string_view source,
       throw j::InvalidArgument("OCR TSV manifest expects path<TAB>label");
     const auto image_name = line.substr(0, tab);
     const auto label = line.substr(tab + 1);
-    if (recognition) {
+    if (kind == ManifestKind::recognition) {
       result.push_back({{"image", image_name}, {"text", label}});
     } else {
       const auto regions = Json::parse(label);
@@ -212,8 +215,9 @@ Json parse_manifest(const fs::path& path, std::string_view source,
       for (const auto& region : regions) {
         const auto& text =
             region.at("transcription").get_ref<const std::string&>();
-        boxes.push_back(
-            {{"quad", region.at("points")}, {"ignore", text == "###"}});
+        Json box{{"quad", region.at("points")}, {"ignore", text == "###"}};
+        if (kind == ManifestKind::pages) box["text"] = text;
+        boxes.push_back(std::move(box));
       }
       result.push_back({{"image", image_name}, {"boxes", std::move(boxes)}});
     }
@@ -223,10 +227,10 @@ Json parse_manifest(const fs::path& path, std::string_view source,
   return result;
 }
 
-Dataset load_dataset(const Recipe& recipe) {
-  const auto manifest = read(recipe.manifest, 64U << 20);
-  const auto entries =
-      parse_manifest(recipe.manifest, manifest, recipe.recognition);
+Dataset load_dataset(const fs::path& path, ManifestKind kind,
+                     const fs::path& output = {}) {
+  const auto manifest = read(path, 64U << 20);
+  const auto entries = parse_manifest(path, manifest, kind);
   if (!entries.is_array() || entries.empty() || entries.size() > 1000000)
     throw j::InvalidArgument("OCR manifest requires 1 through 1000000 entries");
   Dataset data;
@@ -234,18 +238,22 @@ Dataset load_dataset(const Recipe& recipe) {
   j::Sha256 hash;
   hash.update(bytes(manifest));
   std::map<fs::path, std::string> digests;
+  const bool recognition = kind == ManifestKind::recognition;
   for (const auto& entry : entries) {
-    fields(entry, {"image", recipe.recognition ? "text" : "boxes"});
+    fields(entry, {"image", recognition ? "text" : "boxes"});
     Example example;
-    example.path = resolve(recipe.manifest.parent_path(), entry.at("image"));
-    if (recipe.recognition) {
+    example.path = resolve(path.parent_path(), entry.at("image"));
+    if (recognition) {
       example.text = entry.at("text").get<std::string>();
     } else {
       const auto& boxes = entry.at("boxes");
       if (!boxes.is_array() || boxes.size() > 3000)
         throw j::InvalidArgument("Invalid OCR quadrilateral list");
       for (const auto& box : boxes) {
-        fields(box, {"quad", "ignore"});
+        if (kind == ManifestKind::pages)
+          fields(box, {"quad", "ignore", "text"});
+        else
+          fields(box, {"quad", "ignore"});
         const auto vertices =
             box.at("quad").get<std::array<std::array<float, 2>, 4>>();
         o::TextAnnotation annotation;
@@ -263,17 +271,30 @@ Dataset load_dataset(const Recipe& recipe) {
           throw j::InvalidArgument(
               "OCR annotation must be an ordered convex quadrilateral");
         example.boxes.push_back(annotation);
+        if (kind == ManifestKind::pages) {
+          auto text = box.value("text", std::string{});
+          if (!annotation.ignore && text.empty())
+            throw j::InvalidArgument("Non-ignored OCR region requires text");
+          example.transcriptions.push_back(std::move(text));
+        }
       }
     }
     auto [it, inserted] = digests.try_emplace(example.path);
-    if (inserted)
+    if (inserted) {
+      require_distinct_output(output, example.path);
       it->second = j::sha256_hex(bytes(read(example.path, kImageBytes)));
+    }
     example.digest = it->second;
     hash.update(bytes(example.digest));
     data.entries.push_back(std::move(example));
   }
   data.identity = j::sha256_digest_hex(hash.finish());
   return data;
+}
+
+Dataset load_dataset(const Recipe& recipe) {
+  return load_dataset(recipe.manifest, recipe.recognition
+      ? ManifestKind::recognition : ManifestKind::detection);
 }
 
 Tensor image(const Example& example) {
@@ -423,6 +444,21 @@ o::OcrRecognizer load_recognizer(const fs::path& weights,
   return model;
 }
 
+o::PpOcrV6TinyPipeline load_pipeline(
+    const fs::path& detector_weights, const fs::path& detector_checkpoint,
+    const fs::path& recognizer_weights, const fs::path& recognizer_checkpoint,
+    const fs::path& dictionary, const std::string& device_name) {
+  const Device device(device_name);
+  if (!device.is_cpu() && !device.is_cuda())
+    throw j::InvalidArgument("OCR device must be CPU or CUDA/HIP");
+  auto detector = load_detector(detector_weights, detector_checkpoint, device);
+  auto recognizer =
+      load_recognizer(recognizer_weights, recognizer_checkpoint, device);
+  const auto chars = read(dictionary, kMetadataBytes);
+  return o::PpOcrV6TinyPipeline(std::move(detector), std::move(recognizer),
+                                bytes(chars), device);
+}
+
 o::DetectionTargets detection_batch(
     const std::vector<o::DetectionTargets>& targets, const Device& device) {
   return [&]<typename... Field>(Field... field) {
@@ -461,11 +497,13 @@ struct DetectionMetrics {
   std::uint64_t ground_truth = 0, predicted = 0, matched = 0;
 
   void observe(const std::vector<o::TextAnnotation>& boxes,
-               const std::vector<o::TextRegion>& regions) {
+               const std::vector<o::TextRegion>& regions,
+               std::vector<std::pair<std::size_t, std::size_t>>* matches = nullptr) {
     ground_truth += std::count_if(boxes.begin(), boxes.end(),
                                   [](const auto& b) { return !b.ignore; });
     std::vector<bool> used(boxes.size());
-    for (const auto& region : regions) {
+    for (std::size_t prediction = 0; prediction < regions.size(); ++prediction) {
+      const auto& region = regions[prediction];
       const auto region_area = area(region.vertices);
       if (region_area <= 0) continue;
       if (std::any_of(boxes.begin(), boxes.end(), [&](const auto& b) {
@@ -491,8 +529,18 @@ struct DetectionMetrics {
       if (best != boxes.size()) {
         used[best] = true;
         ++matched;
+        if (matches) matches->emplace_back(prediction, best);
       }
     }
+  }
+
+  Json scores(std::uint64_t correct) const {
+    return {{"matched", correct},
+            {"predicted", predicted},
+            {"ground_truth", ground_truth},
+            {"precision", ratio(correct, predicted)},
+            {"recall", ratio(correct, ground_truth)},
+            {"hmean", ratio(2 * correct, predicted + ground_truth)}};
   }
 };
 
@@ -512,15 +560,9 @@ Json predict(const fs::path& source, const fs::path& detector_weights,
              const fs::path& recognizer_weights,
              const fs::path& recognizer_checkpoint, const fs::path& dictionary,
              const std::string& device_name) {
-  const Device device(device_name);
-  if (!device.is_cpu() && !device.is_cuda())
-    throw j::InvalidArgument("OCR device must be CPU or CUDA/HIP");
-  auto detector = load_detector(detector_weights, detector_checkpoint, device);
-  auto recognizer =
-      load_recognizer(recognizer_weights, recognizer_checkpoint, device);
-  const auto chars = read(dictionary, kMetadataBytes);
-  o::PpOcrV6TinyPipeline pipeline(std::move(detector), std::move(recognizer),
-                                  bytes(chars), device);
+  auto pipeline = load_pipeline(detector_weights, detector_checkpoint,
+                                recognizer_weights, recognizer_checkpoint,
+                                dictionary, device_name);
   auto lines = Json::array();
   for (const auto& line :
        pipeline.recognize(image(read(source, kImageBytes)))) {
@@ -533,6 +575,36 @@ Json predict(const fs::path& source, const fs::path& detector_weights,
                      {"recognition_score", line.recognition.confidence}});
   }
   return {{"schema_version", 1}, {"lines", std::move(lines)}};
+}
+
+Json evaluate_pages(
+    const fs::path& manifest, const fs::path& detector_weights,
+    const fs::path& detector_checkpoint, const fs::path& recognizer_weights,
+    const fs::path& recognizer_checkpoint, const fs::path& dictionary,
+    const std::string& device, const fs::path& output) {
+  const auto data = load_dataset(manifest, ManifestKind::pages, output);
+  auto pipeline = load_pipeline(detector_weights, detector_checkpoint,
+                                recognizer_weights, recognizer_checkpoint,
+                                dictionary, device);
+  DetectionMetrics metrics;
+  std::uint64_t exact = 0;
+  for (const auto& page : data.entries) {
+    const auto lines = pipeline.recognize(image(page));
+    std::vector<o::TextRegion> regions;
+    regions.reserve(lines.size());
+    for (const auto& line : lines) regions.push_back(line.region);
+    std::vector<std::pair<std::size_t, std::size_t>> matches;
+    metrics.observe(page.boxes, regions, &matches);
+    for (const auto& [prediction, label] : matches)
+      exact += lines[prediction].recognition.text == page.transcriptions[label];
+  }
+  return {{"schema_version", 1},
+          {"task", "ocr"},
+          {"dataset_sha256", data.identity},
+          {"samples", data.entries.size()},
+          {"localization", metrics.scores(metrics.matched)},
+          {"end_to_end", metrics.scores(exact)},
+          {"transcription_exact_match_on_localized", ratio(exact, metrics.matched)}};
 }
 
 Json train(const fs::path& path, const Json& specification,
@@ -713,15 +785,8 @@ Json validate(const fs::path& path, const Json& specification,
           o::decode_ocr_regions(shrink, static_cast<int>(pixels.size(0)),
                                 static_cast<int>(pixels.size(1))));
     }
-    result.update(
-        Json{{"task", "det"},
-             {"matched", metrics.matched},
-             {"predicted", metrics.predicted},
-             {"ground_truth", metrics.ground_truth},
-             {"precision", ratio(metrics.matched, metrics.predicted)},
-             {"recall", ratio(metrics.matched, metrics.ground_truth)},
-             {"hmean", ratio(2 * metrics.matched,
-                             metrics.predicted + metrics.ground_truth)}});
+    result.update(metrics.scores(metrics.matched));
+    result["task"] = "det";
   }
   return result;
 }

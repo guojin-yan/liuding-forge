@@ -269,6 +269,8 @@ int Run(const std::vector<std::string>& argv) {
 #ifdef JYPPX_VISION_CLI_OCR
            "  ocr --source image.jpg --dictionary dict.txt --det-weights det.pdiparams "
            "--rec-weights rec.pdiparams [--device cpu --output result.json]\n"
+           "  ocr-eval --manifest pages.json --dictionary dict.txt --det-weights det.pdiparams "
+           "--rec-weights rec.pdiparams [--device cpu --output metrics.json]\n"
            "  ocr-train --recipe ocr.json --checkpoint last.checkpoint "
            "[--resume previous.checkpoint --steps N --output metrics.json]\n"
            "  ocr-val --recipe ocr-val.json (--checkpoint last.checkpoint | --weights inference.pdiparams) [--output metrics.json]\n"
@@ -279,8 +281,9 @@ int Run(const std::vector<std::string>& argv) {
   const auto& command = argv[1];
   Arguments args(argv);
 #ifdef JYPPX_VISION_CLI_OCR
-  if (command == "ocr") {
-    const auto source = Path(args.require("source"));
+  if (command == "ocr" || command == "ocr-eval") {
+    const bool evaluate = command == "ocr-eval";
+    const auto source = Path(args.require(evaluate ? "manifest" : "source"));
     const auto dictionary = Path(args.require("dictionary"));
     const auto detector_weights = Path(args.take("det-weights"));
     const auto detector_checkpoint = Path(args.take("det-checkpoint"));
@@ -296,8 +299,13 @@ int Run(const std::vector<std::string>& argv) {
     for (const auto& input : {source, dictionary, detector_weights, recognizer_weights,
                               detector_checkpoint, recognizer_checkpoint})
       vision_ocr_cli::require_distinct_output(Path(output), input);
-    Emit(vision_ocr_cli::predict(source, detector_weights, detector_checkpoint, recognizer_weights,
-                                 recognizer_checkpoint, dictionary, device).dump(2), output);
+    const auto result = evaluate
+        ? vision_ocr_cli::evaluate_pages(source, detector_weights, detector_checkpoint,
+                                         recognizer_weights, recognizer_checkpoint,
+                                         dictionary, device, Path(output))
+        : vision_ocr_cli::predict(source, detector_weights, detector_checkpoint,
+                                   recognizer_weights, recognizer_checkpoint, dictionary, device);
+    Emit(result.dump(2), output);
     return 0;
   }
   if (command == "ocr-train" || command == "ocr-val") {
@@ -350,7 +358,7 @@ int Run(const std::vector<std::string>& argv) {
                       {"input_divisor", 1}, {"fixed_input_size", {0, 0}},
                       {"minimum_input_size", 1},
                       {"output_contract", "original_image_quadrilaterals_and_utf8_text"},
-                      {"commands", {"ocr", "ocr-train", "ocr-val"}},
+                      {"commands", {"ocr", "ocr-train", "ocr-val", "ocr-eval"}},
                       {"requires_external_proposals", false}, {"end_to_end", true},
                       {"native_training", true}, {"pretrained_weights", true},
                       {"reference_qualified", false}, {"quality_qualified", false}});

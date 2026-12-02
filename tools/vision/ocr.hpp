@@ -22,6 +22,15 @@ nlohmann::json predict(const std::filesystem::path& source,
                        const std::filesystem::path& dictionary,
                        const std::string& device);
 
+nlohmann::json evaluate_pages(
+    const std::filesystem::path& manifest,
+    const std::filesystem::path& detector_weights,
+    const std::filesystem::path& detector_checkpoint,
+    const std::filesystem::path& recognizer_weights,
+    const std::filesystem::path& recognizer_checkpoint,
+    const std::filesystem::path& dictionary, const std::string& device,
+    const std::filesystem::path& output);
+
 nlohmann::json train(const std::filesystem::path& recipe,
                      const nlohmann::json& specification,
                      const std::filesystem::path& checkpoint,
