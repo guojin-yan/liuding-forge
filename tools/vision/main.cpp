@@ -323,8 +323,11 @@ int Run(const std::vector<std::string>& argv) {
     for (const auto& input : {recipe, checkpoint, resume, weights})
       vision_ocr_cli::require_distinct_output(Path(output), input);
     const auto specification = J::parse(Read(recipe));
-    const auto result = training ? vision_ocr_cli::train(recipe, specification, checkpoint, resume, steps)
-                                 : vision_ocr_cli::validate(recipe, specification, checkpoint, weights);
+    const auto result = training
+        ? vision_ocr_cli::train(recipe, specification, checkpoint, resume,
+                                steps, Path(output))
+        : vision_ocr_cli::validate(recipe, specification, checkpoint, weights,
+                                   Path(output));
     Emit(result.dump(2), output);
     return 0;
   }

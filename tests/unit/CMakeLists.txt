@@ -1096,6 +1096,14 @@ if(TARGET jyppx::liuding::models_ocr)
         target_compile_definitions(jyppx_test_ppocrv6_tiny_rec PRIVATE JYPPX_TEST_OCR_PIPELINE)
         add_test(NAME PpOcrTinyDetectionTraining
             COMMAND jyppx_test_ppocrv6_tiny_rec --gtest_filter=PpOcrTiny.DetectionTraining)
+        if(TARGET jyppx_vision_cli AND Python3_Interpreter_FOUND)
+            add_test(NAME PpOcrTinyCliOutputPaths
+                COMMAND "${Python3_EXECUTABLE}" -B
+                    "${PROJECT_SOURCE_DIR}/tests/integration/vision/test_ocr_output_paths.py"
+                    --cli $<TARGET_FILE:jyppx_vision_cli>)
+            set_tests_properties(PpOcrTinyCliOutputPaths PROPERTIES
+                LABELS "vision_tasks;training;integration;cpu" TIMEOUT 180)
+        endif()
     endif()
     if(JYPPX_LIUDING_OCR_REFERENCE_DIR)
         if(NOT TARGET jyppx::liuding::interop)

@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+- OCR 训练和验证拒绝将报告写到配方引用的清单、图片或识别字典路径，并识别指向这些文件的硬链接。
+
 - 视觉 CLI 新增 `ocr-eval`，可用 JSON 或 PaddleOCR TSV 清单评估整图 OCR，报告定位与文字同时正确时的端到端指标。
 
 - 可选 `models_ocr` 组件提供 PP-OCRv6 tiny 原生检测和识别、固定官方 Paddle 部署权重与 UTF-8 CTC 解码。启用 OCR OpenCV 后，统一视觉 CLI 支持整图 OCR、检测和识别训练、续训及评估。

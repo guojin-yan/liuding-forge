@@ -75,6 +75,8 @@ liuding-forge-vision ocr-val --recipe validation.json --checkpoint last.checkpoi
 
 分段训练在命令成功结束时原子发布 checkpoint。续训要求配方、标注、图像内容和设备身份一致，恢复模型及缓冲区、Adam、进程 RNG 和更新游标。训练内核受后端确定性约束。验证使用单独清单，可用 `--weights inference.pdiparams` 评估对应任务的固定官方权重。识别输出字典字符的 CER 与整行精确匹配率，检测按四边形 IoU 大于 0.5 作一次匹配并报告 precision、recall、Hmean。忽略区域覆盖超过预测框面积一半时剔除该预测。该评估口径需与具体数据集的官方评估器分别报告。
 
+使用 `--output` 写入训练或验证报告时，报告路径须与配方、清单、图像、识别字典和使用的模型文件各自独立。命令也会拒绝通过硬链接指向这些输入。
+
 ## 复现差分测试
 
 使用独立 Python 测试环境中的 PaddlePaddle CPU 3.3.1、NumPy 和 safetensors，从固定静态包和字典生成测试输入。

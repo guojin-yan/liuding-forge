@@ -1,0 +1,89 @@
+# Copyright 2026 JYPPX Training Framework Contributors
+# Product: 六丁炼算 (Liuding Forge)
+# Project alias: JYPPX Training Framework
+# Licensed under the Apache License, Version 2.0.
+"""Verify that OCR training and validation reports cannot overwrite inputs."""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+
+from test_workflow import png
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--cli", type=Path, required=True)
+    args = parser.parse_args()
+    cli = args.cli.resolve()
+    env = dict(os.environ, OMP_NUM_THREADS="1", MKL_NUM_THREADS="1")
+    with tempfile.TemporaryDirectory(prefix="ocr-output-paths-") as directory:
+        root = Path(directory)
+
+        def write(name, value):
+            (root / name).write_text(json.dumps(value), encoding="utf-8")
+
+        def run(*arguments):
+            return subprocess.run(
+                [str(cli), *arguments], cwd=root, env=env, check=False,
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=90,
+                encoding="utf-8", errors="replace",
+            )
+
+        for index in range(2):
+            png(root / f"{index}.png", index)
+        os.link(root / "0.png", root / "image-alias.png")
+        write("detection.json", [
+            {"image": f"{index}.png",
+             "boxes": [{"quad": [[8, 12], [50, 12], [50, 33], [8, 33]]}]}
+            for index in range(2)
+        ])
+        write("recognition.json", [{"image": "0.png", "text": "OCR"}])
+        (root / "dict.txt").write_bytes(b"O\nC\nR\n")
+        write("det.json", {
+            "schema_version": 1, "task": "det", "manifest": "detection.json",
+            "height": 64, "width": 64, "batch": 2, "device": "cpu",
+        })
+        write("rec.json", {
+            "schema_version": 1, "task": "rec", "manifest": "recognition.json",
+            "dictionary": "dict.txt", "device": "cpu",
+        })
+        inputs = {path: path.read_bytes() for path in root.iterdir()}
+        training = ["ocr-train", "--checkpoint", "rejected.checkpoint", "--steps", "1"]
+        validation = ["ocr-val", "--checkpoint", "valid.checkpoint"]
+
+        def reject(command, recipe, output):
+            result = run(*command, "--recipe", recipe, "--output", output)
+            assert result.returncode != 0, (command, output, result.stdout)
+            assert "OCR output path aliases an input file" in result.stdout, result.stdout
+            assert not (root / "rejected.checkpoint").exists()
+            for path, original in inputs.items():
+                assert path.read_bytes() == original, path.name
+
+        for output in ("detection.json", "image-alias.png"):
+            reject(training, "det.json", output)
+        reject(training, "rec.json", "dict.txt")
+
+        result = run("ocr-train", "--recipe", "det.json", "--steps", "1",
+                     "--checkpoint", "valid.checkpoint", "--output", "training-report.json")
+        assert result.returncode == 0, result.stdout
+        metrics = json.loads((root / "training-report.json").read_bytes())
+        assert metrics["updates"] == 1 and metrics["completed"], metrics
+        checkpoint = root / "valid.checkpoint"
+        inputs[checkpoint] = checkpoint.read_bytes()
+
+        for output in ("detection.json", "image-alias.png"):
+            reject(validation, "det.json", output)
+        reject(validation, "rec.json", "dict.txt")
+
+        result = run(*validation, "--recipe", "det.json", "--output", "validation-report.json")
+        assert result.returncode == 0, result.stdout
+        metrics = json.loads((root / "validation-report.json").read_bytes())
+        assert metrics["task"] == "det" and metrics["samples"] == 2, metrics
+
+
+if __name__ == "__main__":
+    main()

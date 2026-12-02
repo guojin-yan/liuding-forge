@@ -88,6 +88,7 @@ fs::path resolve(const fs::path& base, const Json& value) {
 struct Recipe {
   bool recognition;
   fs::path manifest;
+  fs::path dictionary_path;
   std::string dictionary;
   Device device;
   int height;
@@ -126,10 +127,12 @@ Recipe parse_recipe(const fs::path& path, const Json& json) {
   if (!rec && json.contains("dictionary"))
     throw j::InvalidArgument("Detection recipe takes no dictionary");
   const auto base = fs::absolute(path).parent_path();
+  const auto dictionary_path =
+      rec ? resolve(base, json.at("dictionary")) : fs::path{};
   Recipe recipe{rec,
                 resolve(base, json.at("manifest")),
-                rec ? read(resolve(base, json.at("dictionary")), kMetadataBytes)
-                    : std::string{},
+                dictionary_path,
+                rec ? read(dictionary_path, kMetadataBytes) : std::string{},
                 Device(json.value("device", std::string("cpu"))),
                 rec ? 48 : 640,
                 rec ? 320 : 640,
@@ -229,6 +232,7 @@ Json parse_manifest(const fs::path& path, std::string_view source,
 
 Dataset load_dataset(const fs::path& path, ManifestKind kind,
                      const fs::path& output = {}) {
+  require_distinct_output(output, path);
   const auto manifest = read(path, 64U << 20);
   const auto entries = parse_manifest(path, manifest, kind);
   if (!entries.is_array() || entries.empty() || entries.size() > 1000000)
@@ -292,9 +296,10 @@ Dataset load_dataset(const fs::path& path, ManifestKind kind,
   return data;
 }
 
-Dataset load_dataset(const Recipe& recipe) {
+Dataset load_dataset(const Recipe& recipe, const fs::path& output) {
+  require_distinct_output(output, recipe.dictionary_path);
   return load_dataset(recipe.manifest, recipe.recognition
-      ? ManifestKind::recognition : ManifestKind::detection);
+      ? ManifestKind::recognition : ManifestKind::detection, output);
 }
 
 Tensor image(const Example& example) {
@@ -609,15 +614,12 @@ Json evaluate_pages(
 
 Json train(const fs::path& path, const Json& specification,
            const fs::path& checkpoint, const fs::path& resume,
-           std::uint64_t steps) {
+           std::uint64_t steps, const fs::path& output) {
   const auto recipe = parse_recipe(path, specification);
-  const auto data = load_dataset(recipe);
+  const auto data = load_dataset(recipe, output);
   require_distinct_output(checkpoint, path);
   require_distinct_output(checkpoint, recipe.manifest);
-  if (recipe.recognition)
-    require_distinct_output(checkpoint,
-                            resolve(fs::absolute(path).parent_path(),
-                                    specification.at("dictionary")));
+  require_distinct_output(checkpoint, recipe.dictionary_path);
   // An existing destination must either be the explicit resume input or be
   // left untouched. The archive serializes concurrent publication requests.
   if (fs::exists(checkpoint) &&
@@ -726,9 +728,10 @@ Json train(const fs::path& path, const Json& specification,
 }
 
 Json validate(const fs::path& path, const Json& specification,
-              const fs::path& checkpoint, const fs::path& weights) {
+              const fs::path& checkpoint, const fs::path& weights,
+              const fs::path& output) {
   const auto recipe = parse_recipe(path, specification);
-  const auto data = load_dataset(recipe);
+  const auto data = load_dataset(recipe, output);
   torch::NoGradGuard guard;
   Json result{{"schema_version", 1},
               {"dataset_sha256", data.identity},
