@@ -10,6 +10,10 @@ liuding-forge-vision ocr --source page.png --det-weights det/inference.pdiparams
 
 结果按读序返回 `lines`。每行含原图像素坐标 `quad`、`detection_score`、UTF-8 `text` 和 `recognition_score`。检测采用 DB，按四边形透视裁切，窄高文本行旋转后送入 CTC 识别器。模型输入为单张原始方向图像。C++ 入口 `PpOcrV6TinyPipeline::recognize` 接收 CPU RGB `uint8[H,W,3]`，可设置 `OcrOptions`。每个模型可独立选择固定部署权重或相应本地 checkpoint，使用 `--det-checkpoint` 或 `--rec-checkpoint` 替换对应权重参数。
 
+整图流水线对 DB 最小外接矩形做连续扩张，随后将顶点舍入到原图像素。与使用整数多边形偏移的 PaddleOCR DB 后处理对照时，应分别比较解码后的像素、检测概率图和裁切框。JPEG 解码差异可能改变临界框的取舍，裁切框的像素级差异也可能改变转写。
+
+识别画布宽度按每个裁片计算，最小 320、最大 3200。`recognition_batch_size` 限制单个窗口的裁片数，窗口内仅把画布宽度相同的裁片分到同一批。与按宽高比分组并统一加宽画布的推理结果比较时，应固定画布宽度。右侧补零范围变化可影响 CTC 转写。
+
 ## 整图评估
 
 ```powershell
@@ -51,7 +55,7 @@ liuding-forge-vision ocr-eval --manifest pages.json --det-weights det/inference.
 
 ## 训练、续训与评估
 
-识别使用 `PpOcrV6TinyRecTraining` 的 CTC 和 NRTR 两项监督。检测使用 `PpOcrV6TinyDetTraining` 的 DB 主头与三个辅助头。命令行从随机初态训练 FP32 Adam，使用固定尺寸、固定学习率和按 seed/epoch 洗牌。整图几何采用连续四边形实现，官方多边形量化、数据增强和学习率调度的复现仍需单独验证。
+识别使用 `PpOcrV6TinyRecTraining` 的 CTC 和 NRTR 两项监督。检测使用 `PpOcrV6TinyDetTraining` 的 DB 主头与三个辅助头。命令行从随机初态训练 FP32 Adam，使用固定尺寸、固定学习率和按 seed/epoch 洗牌。官方数据增强和学习率调度的复现仍需单独验证。
 
 可从 [检测配方](../../../recipes/vision/suite/ppocrv6-tiny-det.json) 或 [识别配方](../../../recipes/vision/suite/ppocrv6-tiny-rec.json) 开始。`manifest` 与 `dictionary` 相对配方解析。
 
