@@ -134,7 +134,8 @@ void verify_image(const Tensor& image, bool training) {
 }  // namespace
 
 struct PpOcrV6TinyRecTrainingImpl::Impl {
-  explicit Impl(PpOcrV6TinyRecTrainingImpl& owner) {
+  Impl(PpOcrV6TinyRecTrainingImpl& owner, PpOcrV6TinyNrtrMode nrtr_mode)
+      : paddle_nrtr(nrtr_mode == PpOcrV6TinyNrtrMode::paddle) {
     stem1 = owner.register_module("stem1", std::make_shared<ConvNorm>(
         torch::nn::Conv2dOptions(3, 24, 3).stride(2).padding(1)));
     stem2 = owner.register_module("stem2", std::make_shared<ConvNorm>(
@@ -154,7 +155,8 @@ struct PpOcrV6TinyRecTrainingImpl::Impl {
     norm2 = owner.register_module("guide_norm2", torch::nn::BatchNorm1d(160));
     ctc1 = owner.register_module("ctc1", torch::nn::Linear(160, 80));
     ctc2 = owner.register_module("ctc2", torch::nn::Linear(80, ppocrv6_tiny_rec_classes));
-    memory = owner.register_module("nrtr_memory", torch::nn::Linear(160, kDim));
+    memory = owner.register_module("nrtr_memory", torch::nn::Linear(
+        torch::nn::LinearOptions(160, kDim).bias(!paddle_nrtr)));
     embedding = owner.register_module("nrtr_embedding", torch::nn::Embedding(
         torch::nn::EmbeddingOptions(ppocrv6_tiny_nrtr_classes, kDim).padding_idx(0)));
     torch::nn::init::normal_(embedding->weight, 0, 1.0 / std::sqrt(static_cast<double>(kDim)));
@@ -187,13 +189,16 @@ struct PpOcrV6TinyRecTrainingImpl::Impl {
   Tensor nrtr(const Tensor& pooled, const Tensor& token_ids) {
     const auto encoded = memory(pooled.transpose(1, 2));
     const auto t = token_ids.size(1);
-    auto target = embedding(token_ids) * std::sqrt(static_cast<double>(kDim));
+    auto target = embedding(token_ids);
+    if (paddle_nrtr) target.masked_fill_(token_ids.eq(0).unsqueeze(-1), 0);
+    target = target * std::sqrt(static_cast<double>(kDim));
     target = torch::dropout(target + position.narrow(1, 0, t), kDropout, true);
     const auto causal = torch::full({t, t}, -std::numeric_limits<float>::infinity(), pooled.options()).triu(1);
     for (auto& layer : decoder) target = layer->forward(target, encoded, causal);
     return word(target);
   }
 
+  const bool paddle_nrtr;
   std::shared_ptr<ConvNorm> stem1, stem2;
   std::vector<std::shared_ptr<BackboneBlock>> blocks;
   torch::nn::Conv1d guide1{nullptr}, guide2{nullptr};
@@ -231,7 +236,11 @@ RecognitionTargets encode_recognition_targets(const PpOcrV6TinyDictionary& dicti
   return result;
 }
 
-PpOcrV6TinyRecTrainingImpl::PpOcrV6TinyRecTrainingImpl() : impl_(std::make_unique<Impl>(*this)) {}
+PpOcrV6TinyRecTrainingImpl::PpOcrV6TinyRecTrainingImpl()
+    : PpOcrV6TinyRecTrainingImpl(PpOcrV6TinyNrtrMode::legacy) {}
+
+PpOcrV6TinyRecTrainingImpl::PpOcrV6TinyRecTrainingImpl(PpOcrV6TinyNrtrMode nrtr_mode)
+    : impl_(std::make_unique<Impl>(*this, nrtr_mode)) {}
 PpOcrV6TinyRecTrainingImpl::~PpOcrV6TinyRecTrainingImpl() = default;
 
 RecognitionTrainingOutput PpOcrV6TinyRecTrainingImpl::forward(

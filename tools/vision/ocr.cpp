@@ -85,6 +85,13 @@ fs::path resolve(const fs::path& base, const Json& value) {
   return (base / path).lexically_normal();
 }
 
+o::PpOcrV6TinyNrtrMode parse_nrtr_mode(const Json& json) {
+  const auto mode = json.value("nrtr_mode", std::string("legacy"));
+  if (mode == "legacy") return o::PpOcrV6TinyNrtrMode::legacy;
+  if (mode == "paddle") return o::PpOcrV6TinyNrtrMode::paddle;
+  throw j::InvalidArgument("OCR nrtr_mode must be legacy or paddle");
+}
+
 struct Recipe {
   bool recognition;
   fs::path manifest;
@@ -97,24 +104,28 @@ struct Recipe {
   std::uint64_t epochs;
   std::uint64_t seed;
   double learning_rate;
+  o::PpOcrV6TinyNrtrMode nrtr_mode;
 
   Json identity() const {
-    return {{"task", recognition ? "rec" : "det"},
-            {"device", device.str()},
-            {"height", height},
-            {"width", width},
-            {"batch", batch},
-            {"epochs", epochs},
-            {"seed", seed},
-            {"learning_rate", learning_rate},
-            {"dictionary_sha256",
-             recognition ? j::sha256_hex(bytes(dictionary)) : ""}};
+    Json result{{"task", recognition ? "rec" : "det"},
+                {"device", device.str()},
+                {"height", height},
+                {"width", width},
+                {"batch", batch},
+                {"epochs", epochs},
+                {"seed", seed},
+                {"learning_rate", learning_rate},
+                {"dictionary_sha256",
+                 recognition ? j::sha256_hex(bytes(dictionary)) : ""}};
+    if (nrtr_mode == o::PpOcrV6TinyNrtrMode::paddle) result["nrtr_mode"] = "paddle";
+    return result;
   }
 };
 
 Recipe parse_recipe(const fs::path& path, const Json& json) {
   fields(json, {"schema_version", "task", "manifest", "dictionary", "device",
-                "height", "width", "batch", "epochs", "seed", "learning_rate"});
+                "height", "width", "batch", "epochs", "seed", "learning_rate",
+                "nrtr_mode"});
   const auto task = json.at("task").get<std::string>();
   if (json.at("schema_version") != 1 || (task != "rec" && task != "det"))
     throw j::InvalidArgument("Unsupported OCR recipe version or task");
@@ -126,6 +137,8 @@ Recipe parse_recipe(const fs::path& path, const Json& json) {
   const bool rec = task == "rec";
   if (!rec && json.contains("dictionary"))
     throw j::InvalidArgument("Detection recipe takes no dictionary");
+  if (!rec && json.contains("nrtr_mode"))
+    throw j::InvalidArgument("Detection recipe takes no nrtr_mode");
   const auto base = fs::absolute(path).parent_path();
   const auto dictionary_path =
       rec ? resolve(base, json.at("dictionary")) : fs::path{};
@@ -139,7 +152,8 @@ Recipe parse_recipe(const fs::path& path, const Json& json) {
                 json.value("batch", std::size_t{2}),
                 json.value("epochs", std::uint64_t{1}),
                 json.value("seed", std::uint64_t{42}),
-                json.value("learning_rate", 0.001)};
+                json.value("learning_rate", 0.001),
+                parse_nrtr_mode(json)};
   const auto dimension = [&](const char* key, int default_value) {
     const auto value =
         json.value(key, static_cast<std::uint64_t>(default_value));
@@ -442,9 +456,10 @@ o::OcrRecognizer load_recognizer(const fs::path& weights,
     model->to(device);
     return model;
   }
-  o::PpOcrV6TinyRecTraining model;
+  Checkpoint saved(checkpoint);
+  o::PpOcrV6TinyRecTraining model(parse_nrtr_mode(saved.metadata.at("recipe")));
   model->to(device);
-  Checkpoint(checkpoint).load(model.ptr(), "rec", device);
+  saved.load(model.ptr(), "rec", device);
   model->eval();
   return model;
 }
@@ -639,7 +654,7 @@ Json train(const fs::path& path, const Json& specification,
   if (recipe.recognition) {
     dictionary =
         std::make_unique<o::PpOcrV6TinyDictionary>(bytes(recipe.dictionary));
-    rec = o::PpOcrV6TinyRecTraining();
+    rec = o::PpOcrV6TinyRecTraining(recipe.nrtr_mode);
     model = rec.ptr();
   } else {
     det = o::PpOcrV6TinyDetTraining();

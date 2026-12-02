@@ -60,8 +60,10 @@ liuding-forge-vision ocr-eval --manifest pages.json --det-weights det/inference.
 可从 [检测配方](../../../recipes/vision/suite/ppocrv6-tiny-det.json) 或 [识别配方](../../../recipes/vision/suite/ppocrv6-tiny-rec.json) 开始。`manifest` 与 `dictionary` 相对配方解析。
 
 ```json
-{"schema_version":1,"task":"rec","manifest":"lines.json","dictionary":"ppocrv6_tiny_dict.txt","device":"cpu","height":48,"width":320,"batch":2,"epochs":10,"seed":42,"learning_rate":0.001}
+{"schema_version":1,"task":"rec","nrtr_mode":"paddle","manifest":"lines.json","dictionary":"ppocrv6_tiny_dict.txt","device":"cpu","height":48,"width":320,"batch":2,"epochs":10,"seed":42,"learning_rate":0.001}
 ```
+
+识别模板的 `"nrtr_mode":"paddle"` 使用无偏置的 NRTR 内存投影，padding 的嵌入输出为零。已有识别配方省略该字段或显式使用 `"legacy"`，可续训对应旧检查点。续训要求两端模式一致。`ocr-val` 和整图推理从所用识别检查点读取模式。直接使用 C++ 时，通过 `PpOcrV6TinyRecTraining(PpOcrV6TinyNrtrMode::paddle)` 选择该模式，无参构造保持 `legacy`。
 
 识别清单使用 `[{"image":"line.png","text":"OCR 文本"}]`。行标签支持固定字典内的字符，最多 25 个，且须能在 40 个 CTC 时间步内对齐。检测配方设 `task` 为 `det`，省略 `dictionary`，画布宽高为 64 到 4000 内的 32 倍数。检测清单使用 `[{"image":"page.png","boxes":[{"quad":[[12,8],[90,8],[90,28],[12,28]],"ignore":false}]}]`，四边形沿边界顺序排列，坐标属于解码后的原图。两种清单的图片路径均相对清单解析。
 

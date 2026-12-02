@@ -33,10 +33,17 @@ struct RecognitionLoss {
   Tensor nrtr;
 };
 
+/** @brief NRTR memory projection and padding semantics for recognition training. */
+enum class PpOcrV6TinyNrtrMode {
+  legacy,  ///< Original projection bias and embedding lookup.
+  paddle,  ///< Bias-free projection and zero output for padding lookups.
+};
+
 /** @brief Randomly initialized PP-OCRv6 tiny recognition training graph. */
 class PpOcrV6TinyRecTrainingImpl final : public torch::nn::Module {
  public:
   PpOcrV6TinyRecTrainingImpl();
+  explicit PpOcrV6TinyRecTrainingImpl(PpOcrV6TinyNrtrMode nrtr_mode);
   ~PpOcrV6TinyRecTrainingImpl() override;
   RecognitionTrainingOutput forward(const Tensor& images,
                                     const RecognitionTargets& targets);

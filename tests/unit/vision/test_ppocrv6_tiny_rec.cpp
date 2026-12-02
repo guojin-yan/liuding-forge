@@ -96,6 +96,52 @@ TEST(PpOcrTiny, RecognitionTraining) {
   EXPECT_EQ(model->recognize(images).size(1), 8);
 }
 
+TEST(PpOcrTiny, PaddleNrtrTraining) {
+  at::set_num_threads(1);
+  torch::manual_seed(72);
+  PpOcrV6TinyRecTraining legacy;
+  PpOcrV6TinyRecTraining model(PpOcrV6TinyNrtrMode::paddle);
+  const auto legacy_parameters = legacy->named_parameters();
+  const auto parameters = model->named_parameters();
+  ASSERT_TRUE(legacy_parameters.contains("nrtr_memory.bias"));
+  EXPECT_FALSE(parameters.contains("nrtr_memory.bias"));
+  EXPECT_EQ(legacy_parameters.size(), parameters.size() + 1);
+  for (const auto& parameter : parameters) {
+    const auto* original = legacy_parameters.find(parameter.key());
+    ASSERT_NE(original, nullptr) << parameter.key();
+    EXPECT_EQ(original->sizes(), parameter.value().sizes()) << parameter.key();
+  }
+
+  const auto images = torch::rand({2, 3, 48, 64});
+  const RecognitionTargets targets{
+      torch::tensor({{1, 1, 2}, {3, 0, 0}}, torch::kInt64),
+      torch::tensor({{2, 4, 4, 5, 3}, {2, 6, 3, 0, 0}}, torch::kInt64),
+      torch::tensor({3, 1}, torch::kInt64)};
+  const auto& weight = parameters["nrtr_embedding.weight"];
+  Tensor expected;
+  {
+    torch::NoGradGuard guard;
+    weight[0].fill_(1);
+    torch::manual_seed(19);
+    expected = model->forward(images, targets).nrtr_logits;
+    weight[0].fill_(-2);
+  }
+  torch::manual_seed(19);
+  const auto output = model->forward(images, targets);
+  ASSERT_EQ(output.nrtr_logits.size(1), 4);
+  EXPECT_TRUE(torch::equal(output.nrtr_logits, expected));
+  const auto loss = ppocrv6_tiny_rec_loss(output, targets);
+  ASSERT_TRUE(loss.total.isfinite().item<bool>());
+  loss.total.backward();
+  ASSERT_TRUE(weight.grad().defined());
+  EXPECT_EQ(weight.grad()[0].count_nonzero().item<std::int64_t>(), 0);
+  EXPECT_GT(weight.grad()[6].abs().sum().item<float>(), 0);
+  const auto memory_gradient = parameters["nrtr_memory.weight"].grad();
+  ASSERT_TRUE(memory_gradient.defined());
+  EXPECT_TRUE(memory_gradient.isfinite().all().item<bool>());
+  EXPECT_GT(memory_gradient.abs().sum().item<float>(), 0);
+}
+
 #ifdef JYPPX_TEST_OCR_PIPELINE
 TEST(PpOcrTiny, DetectionTraining) {
   at::set_num_threads(1);

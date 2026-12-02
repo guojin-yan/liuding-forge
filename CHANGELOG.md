@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+- PP-OCRv6 tiny 识别训练模板采用与 Paddle 一致的无偏置 NRTR 投影和 padding 嵌入行为。原识别配方可继续加载并续训已有检查点。
+
 - OCR 训练和验证拒绝将报告写到配方引用的清单、图片或识别字典路径，并识别指向这些文件的硬链接。
 
 - 视觉 CLI 新增 `ocr-eval`，可用 JSON 或 PaddleOCR TSV 清单评估整图 OCR，报告定位与文字同时正确时的端到端指标。

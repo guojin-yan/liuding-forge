@@ -1,6 +1,7 @@
 {
   "schema_version": 1,
   "task": "rec",
+  "nrtr_mode": "paddle",
   "manifest": "text-line-annotations.json",
   "dictionary": "ppocrv6_tiny_dict.txt",
   "device": "cpu",
