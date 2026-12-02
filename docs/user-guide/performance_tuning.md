@@ -22,6 +22,17 @@ options.gradient_clip_norm = 1.0;
 
 通过 `TrainerOptions::precision` 显式选择精度。CUDA FP16 需要启用的 GradScaler 及其检查点参与者；BF16 不使用 loss scaling。溢出跳步不推进成功更新计数或 batch 调度器，见[混合精度教程](../tutorials/05_mixed_precision.md)。改变 batch、精度或参数布局时重新核对误差与任务质量。
 
+## 多尺度 CUDA 训练的显存
+
+多尺度训练会在不同批次请求不同大小的显存块。如果分配器保留的显存（reserved）长期高于活跃张量占用的显存（allocated），可在支持可扩展段的 Linux CUDA 原生分配器上，用同一配方运行以下对照。
+
+```bash
+liuding-forge-vision train --recipe recipe.json --output run-default
+PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True liuding-forge-vision train --recipe recipe.json --output run-expandable
+```
+
+示例假定环境中没有其他分配器配置。第二条命令仅为该进程启用可扩展段，后续较大的分配请求可以复用并扩展已有的段。固定初始权重、输入尺寸序列和 batch，分别记录进程显存峰值、训练吞吐和最终验证指标。官方 Python 使用同一原生分配器时也可以启用此选项，做语言间对照时应记录两侧配置。
+
 ## 选择测量入口
 
 | CMake target | 用途 |
