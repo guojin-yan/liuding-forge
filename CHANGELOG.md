@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+- Mask R-CNN 支持原生离线转换固定 torchvision COCO_V1 权重，输出 80 类的 Safetensors 权重供现有训练与推理入口加载。
+
 - PP-OCRv6 tiny 识别支持直接加载固定 PaddleOCR 训练权重进行微调、验证和整图推理。新模板采用 6910 类 NRTR、无偏置内存投影和零 padding 嵌入，既有 6909 类配方可续训对应检查点。
 
 - OCR 训练和验证拒绝将报告写到配方引用的清单、图片或识别字典路径，并识别指向这些文件的硬链接。
@@ -12,7 +14,7 @@
 
 - 可选 `models_ocr` 组件提供 PP-OCRv6 tiny 原生检测和识别、固定官方 Paddle 部署权重与 UTF-8 CTC 解码。启用 OCR OpenCV 后，统一视觉 CLI 支持整图 OCR、检测和识别训练、续训及评估。
 
-- 新增原生 `mask_rcnn_resnet50_fpn` 两阶段实例分割，提供 C++ 模型、五项训练损失、最终回归框上的掩码推理、schema2 COCO 配方与统一训练/评估入口。当前限定 FP32，随机初始化；未授 torchvision 完整权重兼容、任务精度或 ONNX 导出资格。
+- 新增原生 `mask_rcnn_resnet50_fpn` 两阶段实例分割，提供 C++ 模型、五项训练损失、最终回归框上的掩码推理、schema2 COCO 配方与统一训练/评估入口。当前限定 FP32，任务精度和 ONNX 导出另需验证。
 
 - YOLO 检测数据集可读取官方转换器按六位有效数字写出的边界框。导入器仅裁剪量化误差范围内的角点，字段越界和明显越界的框仍会报错。
 

@@ -256,9 +256,9 @@ int Run(const std::vector<std::string>& argv) {
            "preflight.json]\n"
            "  convert-data --recipe recipe.json --output "
            "annotations.coco.json\n"
-           "  convert-weights --source upstream.pt --sha256 HASH --root model "
-           "--output weights.safetensors [--mapping mapping.json --metadata "
-           "source.json]\n"
+           "  convert-weights --source upstream.pt --sha256 HASH --output weights.safetensors "
+           "[--root model --mapping mapping.json | --profile torchvision-mask-rcnn-coco-v1] "
+           "[--metadata source.json]\n"
            "  prepare-prompts --recipe recipe.json --prompts literal-prompts.json --output context.json\n"
            "  calibrate --recipe multilabel.json --weights student.safetensors --sha256 HASH --output thresholds.json\n"
            "  extract-encoder --recipe recipe.json --weights state.safetensors --sha256 HASH --output encoder.safetensors\n"
@@ -405,7 +405,8 @@ int Run(const std::vector<std::string>& argv) {
     options.source = Path(args.require("source"));
     options.output = Path(args.require("output"));
     options.sha256 = args.require("sha256");
-    options.root = args.take("root", "model");
+    options.profile = args.take("profile");
+    options.root = args.take("root", options.profile.empty() ? "model" : "root");
     auto mapping = args.take("mapping"), metadata = args.take("metadata");
     if (!mapping.empty()) {
       auto value = J::parse(Read(Path(mapping)));

@@ -166,7 +166,7 @@ liuding-forge-vision preflight --recipe train.json --batches 2,4,8 --output pref
 liuding-forge-vision tune --recipe train.json --search recipes/vision/suite/search-detect.json --output runs/search-1
 ```
 
-`.pt` 转换用 C++ 提取现代 PyTorch ZIP 中的 Tensor、Parameter、OrderedDict 和 inert Module 状态，不执行 pickle 中的 Python 类/函数；只支持明确列出的协议和重建形式，拒绝任意 reduction、量化/稀疏及旧式非 ZIP。root 显式选择 model/ema/state_dict/root，不自动回退。转换保持源键名，另输出摘要和来源元数据；转换成功不代表模型兼容。
+默认转换用 C++ 提取现代 PyTorch ZIP 中的 Tensor、Parameter、OrderedDict 和 inert Module 状态，支持明确列出的协议和重建形式。root 显式选择 model/ema/state_dict/root，转换保持源键名并输出摘要和来源元数据。旧式非 ZIP 的固定 Mask R-CNN COCO_V1 文件使用[专用转换配置](extensions.md#配方和统一数据)。模型兼容性由后续严格加载校验。
 
 `map-weights` 只按确切名称、已声明的别名及 shape/dtype 生成报告，不按相同 shape 猜层。审核后把报告的 `key_mapping` 放入配方 `initialization`，同时指定 weights 和 sha256。默认严格加载；显式 replace_head_prefixes 允许保留新 head，ignored_source_keys 允许确认的额外源键，retain_buffer_keys 只允许保留确切的派生 buffer。报告列出加载、忽略和保留项目。官方预训练制品的来源、映射与质量尚未全部核验，catalog 保持 pretrained_weights=false。
 

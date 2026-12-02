@@ -8,6 +8,8 @@
 #include <jyppx/liuding/interop/safetensors.hpp>
 #include <jyppx/liuding/vision/tasks/training/weight_conversion.hpp>
 
+#include <algorithm>
+#include <array>
 #include <bit>
 #include <caffe2/serialize/inline_container.h>
 #include <cstring>
@@ -536,6 +538,110 @@ interop::SafeTensorDtype Dtype(torch::ScalarType t) {
       throw CompatibilityError("Unsupported conversion tensor dtype");
   }
 }
+
+std::string publish_weights(const WeightConversionOptions& options,
+                            std::span<const interop::SafeTensorSource> sources,
+                            const J& mapping,
+                            std::map<std::string, std::string> metadata,
+                            std::string_view converter) {
+  metadata["source_sha256"] = options.sha256;
+  metadata["source_root"] = options.root;
+  metadata["converter"] = converter;
+  interop::SafeTensorsLimits limits;
+  limits.max_file_bytes = options.max_bytes;
+  limits.max_payload_bytes = options.max_bytes;
+  auto artifact = interop::serialize_safetensors(sources, metadata, limits);
+  const auto report = J{{"schema", "vision.weight_conversion/v1"},
+                        {"source_sha256", options.sha256},
+                        {"output_sha256", sha256_hex(artifact)},
+                        {"root", options.root},
+                        {"keys", mapping},
+                        {"metadata", metadata},
+                        {"model_compatibility_checked", false}}.dump(2);
+  detail::publish_artifact(options.output, artifact);
+  auto report_path = options.output;
+  report_path += ".json";
+  detail::publish_text(report_path, report);
+  return report;
+}
+
+struct MaskRcnnWeight {
+  std::string_view source, target;
+  std::size_t offset;
+  std::array<std::uint64_t, 4> shape;
+};
+constexpr std::array<MaskRcnnWeight, 307> kMaskRcnnCocoV1{{
+#include "mask_rcnn_coco_v1.inc"
+}};
+constexpr auto kMaskRcnnCocoSha =
+    "bf2d0c1efbc936eeee2bc95a48e80ebc86b891f61b0106485937fc29f9315fc0";
+constexpr std::array kCocoSlots{
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 14, 15, 16, 17, 18, 19,
+    20, 21, 22, 23, 24, 25, 27, 28, 31, 32, 33, 34, 35, 36, 37, 38, 39,
+    40, 41, 42, 43, 44, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57,
+    58, 59, 60, 61, 62, 63, 64, 65, 67, 70, 72, 73, 74, 75, 76, 77, 78,
+    79, 80, 81, 82, 84, 85, 86, 87, 88, 89, 90};
+static_assert(kCocoSlots.size() == 81);
+
+std::string convert_mask_rcnn_coco_v1(const WeightConversionOptions& options,
+                                     std::span<const std::byte> encoded,
+                                     std::stop_token stop) {
+  constexpr std::size_t fields = 360;
+  constexpr auto scalar_bytes = 4U;
+  if (encoded.size() != 178090079 || options.sha256 != kMaskRcnnCocoSha)
+    throw CompatibilityError("Expected the pinned torchvision Mask R-CNN COCO_V1 checkpoint");
+  if (options.max_tensors < fields)
+    throw ResourceExhausted("Converted tensor count exceeded");
+  constexpr std::array<std::byte, 8> zero{};
+  std::vector<interop::SafeTensorSource> sources;
+  sources.reserve(fields);
+  std::vector<std::vector<std::byte>> compact_heads;
+  J mapping = J::object();
+  for (const auto& entry : kMaskRcnnCocoV1) {
+    if (stop.stop_requested()) throw Cancelled("Weight conversion cancelled");
+    auto end = std::ranges::find(entry.shape, std::uint64_t{0});
+    std::vector<std::uint64_t> shape(entry.shape.begin(), end);
+    std::size_t length = scalar_bytes;
+    for (auto dim : shape) length *= static_cast<std::size_t>(dim);
+    if (shape.empty() || entry.offset > encoded.size() ||
+        length > encoded.size() - entry.offset)
+      throw InternalError("Invalid pinned Mask R-CNN tensor range");
+    auto payload = encoded.subspan(entry.offset, length);
+    const bool box = entry.target.starts_with("detector.roi_bbox_pred.");
+    if (box || entry.target.starts_with("detector.roi_cls_score.") ||
+        entry.target.starts_with("mask_predictor.")) {
+      const auto stride = length / 91;
+      if (shape.front() != (box ? 364 : 91) || length % 91 != 0)
+        throw InternalError("Invalid pinned Mask R-CNN class head shape");
+      auto& selected = compact_heads.emplace_back();
+      selected.reserve(kCocoSlots.size() * stride);
+      for (auto slot : kCocoSlots) {
+        const auto group = payload.subspan(static_cast<std::size_t>(slot) * stride, stride);
+        selected.insert(selected.end(), group.begin(), group.end());
+      }
+      shape.front() = kCocoSlots.size() * (box ? 4 : 1);
+      payload = selected;
+    }
+    sources.push_back({std::string(entry.target), interop::SafeTensorDtype::f32,
+                       std::move(shape), payload});
+    mapping[entry.source] = entry.target;
+    constexpr std::string_view suffix = ".running_mean";
+    if (entry.target.ends_with(suffix)) {
+      auto counter = std::string(entry.target.substr(0, entry.target.size() - suffix.size()));
+      counter += ".num_batches_tracked";
+      sources.push_back({std::move(counter), interop::SafeTensorDtype::i64, {}, zero});
+    }
+  }
+  if (sources.size() != fields)
+    throw InternalError("Incomplete pinned Mask R-CNN conversion");
+  auto metadata = options.metadata;
+  metadata["architecture"] = "mask_rcnn_resnet50_fpn";
+  metadata["classes"] = "coco80-category-id-ascending";
+  metadata["source"] = "https://download.pytorch.org/models/maskrcnn_resnet50_fpn_coco-bf2d0c1e.pth";
+  metadata["source_weights"] = "torchvision.MaskRCNN_ResNet50_FPN_Weights.COCO_V1";
+  return publish_weights(options, sources, mapping, std::move(metadata),
+                         "torchvision-mask-rcnn-coco-v1");
+}
 }  // namespace
 std::string convert_vision_weights(const WeightConversionOptions& o,
                                    std::stop_token stop) {
@@ -545,9 +651,21 @@ std::string convert_vision_weights(const WeightConversionOptions& o,
     throw InvalidArgument("Invalid bounded weight conversion options");
   if (std::filesystem::exists(o.output))
     throw InvalidArgument("Converted weight output must be new");
+  if (!o.profile.empty()) {
+    if (o.profile != "torchvision-mask-rcnn-coco-v1" || o.root != "root" ||
+        !o.key_mapping.empty())
+      throw InvalidArgument("Invalid fixed weight conversion profile, root or mapping");
+    if (o.sha256 != kMaskRcnnCocoSha)
+      throw CompatibilityError("Expected the pinned torchvision Mask R-CNN COCO_V1 digest");
+    auto report = o.output;
+    report += ".json";
+    if (std::filesystem::exists(report))
+      throw InvalidArgument("Converted weight report output must be new");
+  }
   auto encoded = detail::read_artifact(o.source, o.max_bytes);
   if (sha256_hex(encoded) != o.sha256)
     throw CompatibilityError("Source checkpoint SHA-256 mismatch");
+  if (!o.profile.empty()) return convert_mask_rcnn_coco_v1(o, encoded, stop);
   std::string content(reinterpret_cast<const char*>(encoded.data()),
                       encoded.size());
   std::istringstream stream(content, std::ios::binary);
@@ -618,25 +736,7 @@ std::string convert_vision_weights(const WeightConversionOptions& o,
   if (used.size() != o.key_mapping.size())
     throw InvalidArgument(
         "Conversion mapping contains an absent source tensor");
-  auto metadata = o.metadata;
-  metadata["source_sha256"] = o.sha256;
-  metadata["source_root"] = o.root;
-  metadata["converter"] = "native-inert-pytorch-zip/v1";
-  interop::SafeTensorsLimits limits;
-  limits.max_file_bytes = o.max_bytes;
-  limits.max_payload_bytes = o.max_bytes;
-  auto artifact = interop::serialize_safetensors(sources, metadata, limits);
-  detail::publish_artifact(o.output, artifact);
-  auto report = J{
-      {"schema", "vision.weight_conversion/v1"},
-      {"source_sha256", o.sha256},
-      {"output_sha256", sha256_hex(artifact)},
-      {"root", o.root},
-      {"keys", mapping},
-      {"metadata", metadata},
-      {"model_compatibility_checked",
-       false}}.dump(2);
-  detail::publish_text(o.output.string() + ".json", report);
-  return report;
+  return publish_weights(o, sources, mapping, o.metadata,
+                         "native-inert-pytorch-zip/v1");
 }
 }  // namespace jyppx::liuding::vision::tasks
