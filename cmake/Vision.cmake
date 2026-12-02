@@ -46,6 +46,22 @@ if(JYPPX_LIUDING_BUILD_MODELS_YOLO)
     list(APPEND JYPPX_ENABLED_HEADER_DIRS vision/models/yolo)
 endif()
 
+if(JYPPX_LIUDING_BUILD_MODELS_OCR)
+    add_library(jyppx_liuding_models_ocr STATIC
+        src/jyppx/liuding/vision/models/ocr/ppocrv6_tiny_rec.cpp)
+    add_library(jyppx::liuding::models_ocr ALIAS jyppx_liuding_models_ocr)
+    set_target_properties(jyppx_liuding_models_ocr PROPERTIES
+        OUTPUT_NAME liuding-forge-models-ocr EXPORT_NAME models_ocr)
+    target_include_directories(jyppx_liuding_models_ocr PUBLIC
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+        $<INSTALL_INTERFACE:include>)
+    target_link_libraries(jyppx_liuding_models_ocr
+        PUBLIC jyppx_liuding_core jyppx_liuding_nn PRIVATE jyppx_liuding_foundation)
+    list(APPEND JYPPX_ENABLED_TARGETS jyppx_liuding_models_ocr)
+    list(APPEND JYPPX_ENABLED_COMPONENTS models_ocr)
+    list(APPEND JYPPX_ENABLED_HEADER_DIRS vision/models/ocr)
+endif()
+
 if(JYPPX_LIUDING_BUILD_MODELS_RCNN)
     add_library(jyppx_liuding_models_rcnn STATIC
         src/jyppx/liuding/vision/models/rcnn/faster_rcnn.cpp

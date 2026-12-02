@@ -23,6 +23,7 @@ set(JYPPX_COMPILED_TARGETS
     jyppx_liuding_models
     jyppx_liuding_vision_ops
     jyppx_liuding_models_yolo
+    jyppx_liuding_models_ocr
     jyppx_liuding_models_rcnn
     jyppx_liuding_models_vision
     jyppx_liuding_vision_tasks

@@ -1078,6 +1078,30 @@ if(TARGET jyppx_dataset_preparation AND Python3_Interpreter_FOUND AND
     endif()
 endif()
 
+set(JYPPX_LIUDING_OCR_REFERENCE_DIR "" CACHE PATH
+    "Optional pinned Paddle OCR reference fixtures for the differential test")
+if(TARGET jyppx::liuding::models_ocr)
+    add_executable(jyppx_test_ppocrv6_tiny_rec
+        vision/test_ppocrv6_tiny_rec.cpp
+        "${JYPPX_TESTS_SOURCE_DIR}/test_utils/runtime_environment.cpp")
+    target_link_libraries(jyppx_test_ppocrv6_tiny_rec PRIVATE
+        jyppx::liuding::models_ocr GTest::gtest_main)
+    jyppx_apply_instrumentation(jyppx_test_ppocrv6_tiny_rec)
+    jyppx_add_torch_runtime_dependency(jyppx_test_ppocrv6_tiny_rec)
+    add_test(NAME PpOcrTinyRejectsUnpinnedAssets
+        COMMAND jyppx_test_ppocrv6_tiny_rec --gtest_filter=PpOcrTiny.RejectsUnpinnedAssets)
+    if(JYPPX_LIUDING_OCR_REFERENCE_DIR)
+        if(NOT TARGET jyppx::liuding::interop)
+            message(FATAL_ERROR "OCR reference tests require interop")
+        endif()
+        target_compile_definitions(jyppx_test_ppocrv6_tiny_rec PRIVATE JYPPX_TEST_OCR_REFERENCE)
+        target_link_libraries(jyppx_test_ppocrv6_tiny_rec PRIVATE jyppx::liuding::interop)
+        add_test(NAME PpOcrTinyPaddleReference
+            COMMAND jyppx_test_ppocrv6_tiny_rec --gtest_filter=PpOcrTiny.PaddleReference
+            WORKING_DIRECTORY "${JYPPX_LIUDING_OCR_REFERENCE_DIR}")
+    endif()
+endif()
+
 if(TARGET jyppx::liuding::vision_tasks AND TARGET jyppx::liuding::models_yolo
    AND TARGET jyppx::liuding::models_vision)
     jyppx_add_gtest(jyppx_test_vision_contracts

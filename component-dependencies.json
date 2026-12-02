@@ -175,6 +175,24 @@
       ],
       "optional_dependencies": []
     },
+    "models_ocr": {
+      "header_roots": [
+        "vision/models/ocr"
+      ],
+      "source_roots": [
+        "vision/models/ocr"
+      ],
+      "required_dependencies": [
+        "core",
+        "foundation",
+        "nn"
+      ],
+      "required_public_dependencies": [
+        "core",
+        "nn"
+      ],
+      "optional_dependencies": []
+    },
     "models_rcnn": {
       "header_roots": [
         "vision/models/rcnn"

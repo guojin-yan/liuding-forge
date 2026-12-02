@@ -36,6 +36,7 @@ function(jyppx_write_component_graph output_path)
         migraphx_serving
         models
         models_yolo
+        models_ocr
         models_rcnn
         models_vision
         nn
@@ -72,6 +73,8 @@ function(jyppx_write_component_graph output_path)
             set(header_roots vision/ops)
         elseif(component STREQUAL "models_yolo")
             set(header_roots vision/models/yolo)
+        elseif(component STREQUAL "models_ocr")
+            set(header_roots vision/models/ocr)
         elseif(component STREQUAL "models_rcnn")
             set(header_roots vision/models/rcnn)
         elseif(component STREQUAL "models_vision")
