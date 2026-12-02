@@ -1,0 +1,57 @@
+// Copyright 2026 JYPPX Training Framework Contributors
+// Product: 六丁炼算 (Liuding Forge)
+// Project alias: JYPPX Training Framework
+// Licensed under the Apache License, Version 2.0.
+#ifndef JYPPX_LIUDING_VISION_MODELS_OCR_REC_TRAINING_HPP
+#define JYPPX_LIUDING_VISION_MODELS_OCR_REC_TRAINING_HPP
+
+#include <jyppx/liuding/vision/models/ocr/ppocrv6_tiny_rec.hpp>
+
+namespace jyppx::liuding::models::ocr {
+
+inline constexpr auto ppocrv6_tiny_nrtr_classes = ppocrv6_tiny_rec_classes + 3;
+inline constexpr std::int64_t ppocrv6_tiny_max_label_tokens = 25;
+
+struct RecognitionTargets {
+  Tensor ctc;      ///< CPU int64 [B,L], blank zero is reserved for padding.
+  Tensor nrtr;     ///< CPU int64 [B,L+2], BOS=2, EOS=3, padding=0.
+  Tensor lengths;  ///< CPU int64 [B], labels before BOS/EOS.
+};
+
+/** @brief Encodes a batch of text lines using the fixed OCR dictionary. */
+RecognitionTargets encode_recognition_targets(
+    const PpOcrV6TinyDictionary& dictionary, std::span<const std::string> texts);
+
+struct RecognitionTrainingOutput {
+  Tensor ctc_logits;   ///< [B,40,6906] during training.
+  Tensor nrtr_logits;  ///< [B,1+max(lengths),6909] during training.
+};
+
+struct RecognitionLoss {
+  Tensor total;
+  Tensor ctc;
+  Tensor nrtr;
+};
+
+/** @brief Randomly initialized PP-OCRv6 tiny recognition training graph. */
+class PpOcrV6TinyRecTrainingImpl final : public torch::nn::Module {
+ public:
+  PpOcrV6TinyRecTrainingImpl();
+  ~PpOcrV6TinyRecTrainingImpl() override;
+  RecognitionTrainingOutput forward(const Tensor& images,
+                                    const RecognitionTargets& targets);
+  /** @brief CTC probabilities in evaluation mode, for 48-pixel-high lines. */
+  Tensor recognize(const Tensor& images);
+
+ private:
+  struct Impl;
+  std::unique_ptr<Impl> impl_;
+};
+TORCH_MODULE(PpOcrV6TinyRecTraining);
+
+/** @brief Unnormalized-per-label CTC batch mean plus smoothed NRTR token mean. */
+RecognitionLoss ppocrv6_tiny_rec_loss(const RecognitionTrainingOutput& output,
+                                     const RecognitionTargets& targets);
+
+}  // namespace jyppx::liuding::models::ocr
+#endif  // JYPPX_LIUDING_VISION_MODELS_OCR_REC_TRAINING_HPP

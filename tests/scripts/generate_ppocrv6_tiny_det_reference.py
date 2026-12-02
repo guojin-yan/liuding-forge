@@ -1,0 +1,77 @@
+# Copyright 2026 JYPPX Training Framework Contributors
+# Licensed under the Apache License, Version 2.0.
+"""Generate a differential fixture from the pinned native Paddle detector."""
+
+import argparse
+import json
+from pathlib import Path
+
+import numpy as np
+import paddle
+from paddle import inference
+from safetensors.numpy import save_file
+
+from generate_ppocrv6_tiny_rec_reference import verified_bytes
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("static_model_dir", type=Path)
+    parser.add_argument("output_dir", type=Path)
+    parser.add_argument("--image", type=Path)
+    args = parser.parse_args()
+    if paddle.__version__ != "3.3.1":
+        raise RuntimeError("This fixture uses PaddlePaddle CPU 3.3.1")
+    graph = args.static_model_dir / "inference.json"
+    weights = args.static_model_dir / "inference.pdiparams"
+    graph_bytes = verified_bytes(
+        graph, "935c18972799dd8f2a2ff424b9f8b2c6adee4b89f3a76f0746210ec33ba9b3d8"
+    )
+    weights_bytes = verified_bytes(
+        weights, "853f7ed317d4f2f80de646842e5bbc32f9d39c601562cbe466cda42e4bafb1b1"
+    )
+    paddle.set_device("cpu")
+    config = inference.Config(str(graph), str(weights))
+    config.disable_gpu()
+    config.disable_mkldnn()
+    config.set_cpu_math_library_num_threads(1)
+    predictor = inference.create_predictor(config)
+    source = predictor.get_input_handle(predictor.get_input_names()[0])
+    result = predictor.get_output_handle(predictor.get_output_names()[0])
+    outputs = {}
+    for height, width in ((32, 32), (64, 96), (128, 160)):
+        i = np.arange(2 * 3 * height * width, dtype=np.int32)
+        x = (((i * 71 % 257).astype(np.float32) - 128) / 64).reshape(2, 3, height, width)
+        source.reshape(x.shape)
+        source.copy_from_cpu(x)
+        predictor.run()
+        outputs[f"input_{height}"] = x
+        outputs[f"output_{height}"] = result.copy_to_cpu()
+
+    if args.image is not None:
+        import cv2
+
+        image = cv2.imread(str(args.image))
+        if image is None:
+            raise ValueError("Cannot decode OCR pipeline fixture")
+        image_rgb = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
+
+    paddle.enable_static()
+    executor = paddle.static.Executor(paddle.CPUPlace())
+    paddle.static.load_inference_model(str(graph.with_suffix("")), executor)
+    scope = paddle.static.global_scope()
+    ops = json.loads(graph_bytes)["program"]["regions"][0]["blocks"][0]["ops"]
+    names = [op["A"][-1] for op in ops if op["#"] == "p"]
+    if len(set(names)) != 162:
+        raise ValueError("Unexpected detector state inventory")
+    state = {name: np.array(scope.find_var(name).get_tensor()) for name in names}
+    args.output_dir.mkdir(parents=True, exist_ok=True)
+    (args.output_dir / "detector.pdiparams").write_bytes(weights_bytes)
+    save_file(outputs, args.output_dir / "detector_forward.safetensors")
+    save_file(state, args.output_dir / "detector_state.safetensors")
+    if args.image is not None:
+        save_file({"image_rgb": image_rgb}, args.output_dir / "pipeline_image.safetensors")
+
+
+if __name__ == "__main__":
+    main()

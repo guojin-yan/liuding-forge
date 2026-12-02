@@ -1090,6 +1090,13 @@ if(TARGET jyppx::liuding::models_ocr)
     jyppx_add_torch_runtime_dependency(jyppx_test_ppocrv6_tiny_rec)
     add_test(NAME PpOcrTinyRejectsUnpinnedAssets
         COMMAND jyppx_test_ppocrv6_tiny_rec --gtest_filter=PpOcrTiny.RejectsUnpinnedAssets)
+    add_test(NAME PpOcrTinyRecognitionTraining
+        COMMAND jyppx_test_ppocrv6_tiny_rec --gtest_filter=PpOcrTiny.RecognitionTraining)
+    if(JYPPX_LIUDING_OCR_OPENCV)
+        target_compile_definitions(jyppx_test_ppocrv6_tiny_rec PRIVATE JYPPX_TEST_OCR_PIPELINE)
+        add_test(NAME PpOcrTinyDetectionTraining
+            COMMAND jyppx_test_ppocrv6_tiny_rec --gtest_filter=PpOcrTiny.DetectionTraining)
+    endif()
     if(JYPPX_LIUDING_OCR_REFERENCE_DIR)
         if(NOT TARGET jyppx::liuding::interop)
             message(FATAL_ERROR "OCR reference tests require interop")
@@ -1099,6 +1106,23 @@ if(TARGET jyppx::liuding::models_ocr)
         add_test(NAME PpOcrTinyPaddleReference
             COMMAND jyppx_test_ppocrv6_tiny_rec --gtest_filter=PpOcrTiny.PaddleReference
             WORKING_DIRECTORY "${JYPPX_LIUDING_OCR_REFERENCE_DIR}")
+        if(EXISTS "${JYPPX_LIUDING_OCR_REFERENCE_DIR}/detector_forward.safetensors")
+            add_test(NAME PpOcrTinyDetectorReference
+                COMMAND jyppx_test_ppocrv6_tiny_rec --gtest_filter=PpOcrTiny.DetectorReference
+                WORKING_DIRECTORY "${JYPPX_LIUDING_OCR_REFERENCE_DIR}")
+        endif()
+        if(EXISTS "${JYPPX_LIUDING_OCR_REFERENCE_DIR}/training_loss.safetensors")
+            add_test(NAME PpOcrTinyTrainingLossReference
+                COMMAND jyppx_test_ppocrv6_tiny_rec --gtest_filter=PpOcrTiny.TrainingLossReference
+                WORKING_DIRECTORY "${JYPPX_LIUDING_OCR_REFERENCE_DIR}")
+        endif()
+        if(JYPPX_LIUDING_OCR_OPENCV)
+            if(EXISTS "${JYPPX_LIUDING_OCR_REFERENCE_DIR}/pipeline_image.safetensors")
+                add_test(NAME PpOcrTinyWholeImage
+                    COMMAND jyppx_test_ppocrv6_tiny_rec --gtest_filter=PpOcrTiny.WholeImage
+                    WORKING_DIRECTORY "${JYPPX_LIUDING_OCR_REFERENCE_DIR}")
+            endif()
+        endif()
     endif()
 endif()
 

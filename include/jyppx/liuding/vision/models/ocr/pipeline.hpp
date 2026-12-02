@@ -1,0 +1,103 @@
+// Copyright 2026 JYPPX Training Framework Contributors
+// Product: 六丁炼算 (Liuding Forge)
+// Project alias: JYPPX Training Framework
+// Licensed under the Apache License, Version 2.0.
+#ifndef JYPPX_LIUDING_VISION_MODELS_OCR_PIPELINE_HPP
+#define JYPPX_LIUDING_VISION_MODELS_OCR_PIPELINE_HPP
+
+#include <jyppx/liuding/vision/models/ocr/ppocrv6_tiny_det.hpp>
+#include <jyppx/liuding/vision/models/ocr/ppocrv6_tiny_rec.hpp>
+#include <jyppx/liuding/vision/models/ocr/det_training.hpp>
+#include <jyppx/liuding/vision/models/ocr/rec_training.hpp>
+
+#include <array>
+#include <cstddef>
+#include <span>
+#include <variant>
+#include <vector>
+
+namespace jyppx::liuding::models::ocr {
+
+struct OcrPoint {
+  float x;
+  float y;
+};
+
+struct TextRegion {
+  std::array<OcrPoint, 4> vertices;  ///< Top-left, top-right, bottom-right, bottom-left.
+  double detection_score;
+};
+
+struct OcrLine {
+  TextRegion region;
+  RecognizedText recognition;
+};
+
+struct TextAnnotation {
+  std::array<OcrPoint, 4> vertices;  ///< Ordered convex quadrilateral in canvas pixels.
+  bool ignore = false;
+};
+
+/** @brief Builds one image's DB maps [H,W] for convex quadrilateral labels. */
+DetectionTargets make_db_targets(std::int64_t height, std::int64_t width,
+                                 std::span<const TextAnnotation> annotations,
+                                 double epoch_fraction = 0.0);
+
+/** @brief Resizes a CPU RGB uint8 line and returns padded normalized BGR CHW. */
+Tensor prepare_ocr_line(const Tensor& rgb_line, int canvas_width = 320,
+                        int height = 48);
+
+/** @brief Resizes a CPU RGB uint8 image to the requested DB canvas and normalizes BGR CHW. */
+Tensor prepare_ocr_detection(const Tensor& rgb_image, int height, int width);
+
+struct OcrOptions {
+  int detection_long_side = 960;
+  double pixel_threshold = 0.2;
+  double box_threshold = 0.4;
+  double unclip_ratio = 1.4;
+  std::size_t max_candidates = 3000;
+  std::size_t recognition_batch_size = 8;
+  double minimum_recognition_score = 0.0;
+};
+
+/** @brief Runs DB postprocessing in the original image coordinate system. */
+std::vector<TextRegion> decode_ocr_regions(const Tensor& shrink_map, int original_height,
+                                          int original_width, const OcrOptions& options = {});
+
+/** @brief Intersection area of two ordered convex OCR quadrilaterals. */
+double ocr_intersection_area(const std::array<OcrPoint, 4>& a,
+                             const std::array<OcrPoint, 4>& b);
+
+using OcrDetector = std::variant<PpOcrV6TinyDet, PpOcrV6TinyDetTraining>;
+using OcrRecognizer = std::variant<PpOcrV6TinyRec, PpOcrV6TinyRecTraining>;
+
+/** @brief Whole-image OCR for one CPU RGB uint8 [H,W,3] image at a time.
+ * Requires JYPPX_LIUDING_OCR_OPENCV. Both networks run on the selected device.
+ */
+class PpOcrV6TinyPipeline final {
+ public:
+  PpOcrV6TinyPipeline(std::span<const std::byte> detector_weights,
+                       std::span<const std::byte> recognizer_weights,
+                       std::span<const std::byte> dictionary,
+                       const Device& device = Device(torch::kCPU),
+                       const OcrOptions& options = {});
+
+  /** @brief Moves both supplied network instances to device and sets eval mode. */
+  PpOcrV6TinyPipeline(OcrDetector detector, OcrRecognizer recognizer,
+                     std::span<const std::byte> dictionary,
+                     const Device& device = Device(torch::kCPU),
+                     const OcrOptions& options = {});
+
+  /** @brief Returns lines in top-to-bottom and left-to-right reading order. */
+  std::vector<OcrLine> recognize(const Tensor& rgb_image);
+
+ private:
+  OcrOptions options_;
+  Device device_;
+  OcrDetector detector_;
+  OcrRecognizer recognizer_;
+  PpOcrV6TinyDictionary dictionary_;
+};
+
+}  // namespace jyppx::liuding::models::ocr
+#endif  // JYPPX_LIUDING_VISION_MODELS_OCR_PIPELINE_HPP

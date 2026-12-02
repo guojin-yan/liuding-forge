@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "task": "det",
+  "manifest": "text-detection-annotations.json",
+  "device": "cpu",
+  "height": 640,
+  "width": 640,
+  "batch": 2,
+  "epochs": 10,
+  "seed": 42,
+  "learning_rate": 0.001
+}

@@ -1,6 +1,18 @@
-# PP-OCRv6 tiny 文本行识别
+# PP-OCRv6 tiny
 
-`JYPPX_LIUDING_BUILD_MODELS_OCR=ON` 启用 C++ 组件 `jyppx::liuding::models_ocr`。它依赖 `core` 和 `nn`。使用已安装组件时，CMake 项目可请求 `find_package(jyppx REQUIRED COMPONENTS models_ocr)`。产品运行依赖 LibTorch。
+`JYPPX_LIUDING_BUILD_MODELS_OCR=ON` 启用 C++ 组件 `jyppx::liuding::models_ocr`，包含检测、识别、训练图和损失。使用已安装组件时，CMake 项目可请求 `find_package(jyppx REQUIRED COMPONENTS models_ocr)`。整图推理和数据预处理另需 `JYPPX_LIUDING_OCR_OPENCV=ON`，通过 `OpenCV_DIR` 提供静态 OpenCV 5.1.0 的 core、imgproc 和 geometry。统一命令行还需启用视觉任务及 `JYPPX_LIUDING_BUILD_VISION_CLI=ON`。Windows ROCm 配方用 LibTorch 的 `cuda:0` 设备名。
+
+## 整图 OCR
+
+```powershell
+liuding-forge-vision ocr --source page.png --det-weights det/inference.pdiparams --rec-weights rec/inference.pdiparams --dictionary ppocrv6_tiny_dict.txt --output lines.json
+```
+
+结果按读序返回 `lines`。每行含原图像素坐标 `quad`、`detection_score`、UTF-8 `text` 和 `recognition_score`。检测采用 DB，按四边形透视裁切，窄高文本行旋转后送入 CTC 识别器。模型输入为单张原始方向图像。C++ 入口 `PpOcrV6TinyPipeline::recognize` 接收 CPU RGB `uint8[H,W,3]`，可设置 `OcrOptions`。每个模型可独立选择固定部署权重或相应本地 checkpoint，使用 `--det-checkpoint` 或 `--rec-checkpoint` 替换对应权重参数。
+
+## 模型接口
+
+`PpOcrV6TinyDet` 和 `create_ppocrv6_tiny_det` 接收检测 `inference.pdiparams` 的完整字节。模型输入为 BGR FP32 `[B,3,H,W]`，两边为 32 的倍数。调用 `prepare_ocr_detection` 可取得已按通道归一化的输入。输出为 `[B,1,H,W]` 的文本区域概率。
 
 在 `<jyppx/liuding/vision/models/ocr/ppocrv6_tiny_rec.hpp>` 中，`PpOcrV6TinyRec` 和 `create_ppocrv6_tiny_rec` 接收官方 `inference.pdiparams` 的完整字节。前者直接调用 `forward`，后者通过 `nn::ModelAdapter` 接收一个输入张量。模型以 CPU FP32 初始化，调用者负责选择和迁移推理设备。
 
@@ -20,7 +32,34 @@
 
 字典来自 Apache-2.0 PaddleOCR v3.7.0，固定提交 `b03f46425e8ff4442b268ce449e3eef758146cd4`。原文件的 6904 个条目保持顺序，索引 0 为 blank，最后追加 ASCII 空格。 [上游字典](https://github.com/PaddlePaddle/PaddleOCR/blob/b03f46425e8ff4442b268ce449e3eef758146cd4/ppocr/utils/dict/ppocrv6_tiny_dict.txt)
 
-组件的范围为部署文本行识别。完整识别训练、图像文本检测和整图 OCR 流水线需要独立接入。
+检测部署来自 Apache-2.0 的 `PP-OCRv6_tiny_det`，模型仓 revision `d3177d4e5551463292a61e27cfca2b53e7c3fe9d`，包括 162 个状态张量。 [模型卡](https://huggingface.co/PaddlePaddle/PP-OCRv6_tiny_det/tree/d3177d4e5551463292a61e27cfca2b53e7c3fe9d)
+
+| 检测文件 | SHA-256 |
+| --- | --- |
+| `inference.pdiparams` | `853f7ed317d4f2f80de646842e5bbc32f9d39c601562cbe466cda42e4bafb1b1` |
+| `inference.json` | `935c18972799dd8f2a2ff424b9f8b2c6adee4b89f3a76f0746210ec33ba9b3d8` |
+
+## 训练、续训与评估
+
+识别使用 `PpOcrV6TinyRecTraining` 的 CTC 和 NRTR 两项监督。检测使用 `PpOcrV6TinyDetTraining` 的 DB 主头与三个辅助头。命令行从随机初态训练 FP32 Adam，使用固定尺寸、固定学习率和按 seed/epoch 洗牌。整图几何采用连续四边形实现，官方多边形量化、数据增强和学习率调度的复现仍需单独验证。
+
+可从 [检测配方](../../../recipes/vision/suite/ppocrv6-tiny-det.json) 或 [识别配方](../../../recipes/vision/suite/ppocrv6-tiny-rec.json) 开始。`manifest` 与 `dictionary` 相对配方解析。
+
+```json
+{"schema_version":1,"task":"rec","manifest":"lines.json","dictionary":"ppocrv6_tiny_dict.txt","device":"cpu","height":48,"width":320,"batch":2,"epochs":10,"seed":42,"learning_rate":0.001}
+```
+
+识别清单使用 `[{"image":"line.png","text":"OCR 文本"}]`。行标签支持固定字典内的字符，最多 25 个，且须能在 40 个 CTC 时间步内对齐。检测配方设 `task` 为 `det`，省略 `dictionary`，画布宽高为 64 到 4000 内的 32 倍数。检测清单使用 `[{"image":"page.png","boxes":[{"quad":[[12,8],[90,8],[90,28],[12,28]],"ignore":false}]}]`，四边形沿边界顺序排列，坐标属于解码后的原图。两种清单的图片路径均相对清单解析。
+
+`.txt` 清单也可使用 PaddleOCR 常用格式。每行是图像路径、制表符及文字标签，检测标签改为由 `points` 和 `transcription` 组成的 JSON 数组。`transcription` 为 `###` 的区域参与忽略掩码，`points` 须为有序凸四边形。
+
+```powershell
+liuding-forge-vision ocr-train --recipe train.json --checkpoint pause.checkpoint --steps 20
+liuding-forge-vision ocr-train --recipe train.json --resume pause.checkpoint --checkpoint last.checkpoint
+liuding-forge-vision ocr-val --recipe validation.json --checkpoint last.checkpoint --output metrics.json
+```
+
+分段训练在命令成功结束时原子发布 checkpoint。续训要求配方、标注、图像内容和设备身份一致，恢复模型及缓冲区、Adam、进程 RNG 和更新游标。训练内核受后端确定性约束。验证使用单独清单，可用 `--weights inference.pdiparams` 评估对应任务的固定官方权重。识别输出字典字符的 CER 与整行精确匹配率，检测按四边形 IoU 大于 0.5 作一次匹配并报告 precision、recall、Hmean。忽略区域覆盖超过预测框面积一半时剔除该预测。该评估口径需与具体数据集的官方评估器分别报告。
 
 ## 复现差分测试
 
@@ -28,9 +67,11 @@
 
 ```powershell
 python tests/scripts/generate_ppocrv6_tiny_rec_reference.py <paddle-static-dir> <ppocrv6_tiny_dict.txt> <reference-dir>
+python tests/scripts/generate_ppocrv6_tiny_det_reference.py <paddle-det-static-dir> <reference-dir> --image <sample.png>
+python tests/scripts/generate_ppocrv6_tiny_loss_reference.py <PaddleOCR-v3.7.0-checkout> <reference-dir>/training_loss.safetensors
 cmake -S . -B <build> -DJYPPX_LIUDING_BUILD_MODELS_OCR=ON -DJYPPX_LIUDING_BUILD_TESTS=ON -DJYPPX_LIUDING_OCR_REFERENCE_DIR=<reference-dir>
 cmake --build <build> --config Release --target jyppx_test_ppocrv6_tiny_rec
 ctest --test-dir <build> -C Release -R PpOcrTiny --output-on-failure
 ```
 
-差分测试需要启用 `interop` 以读取开发测试夹具，验证覆盖完整状态、三种宽度的全量概率以及 CTC 分类和解码。
+差分测试需要启用 `interop` 以读取开发夹具。固定部署测试覆盖检测和识别完整状态、不同输入形状的全量概率及 CTC 解码。训练损失夹具比较固定输入的各分项及梯度。`--image` 夹具生成额外依赖 Python OpenCV。

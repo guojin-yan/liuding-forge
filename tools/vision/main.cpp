@@ -17,6 +17,10 @@
 #include <jyppx/liuding/vision/tasks/workflow/preflight.hpp>
 #include <jyppx/liuding/vision/tasks/workflow/search.hpp>
 
+#ifdef JYPPX_VISION_CLI_OCR
+#include "ocr.hpp"
+#endif
+
 #include <charconv>
 #include <chrono>
 #include <fstream>
@@ -261,11 +265,62 @@ int Run(const std::vector<std::string>& argv) {
            "  track --recipe detector.json --sequence frames.json --tracker byte_track --output tracks\n"
            "  track-eval --ground-truth gt.txt --predictions tracks.txt [--output metrics.json]\n"
            "  map-weights --recipe recipe.json --source weights.safetensors "
-           "--sha256 HASH [--output mapping.json]\n";
+           "--sha256 HASH [--output mapping.json]\n"
+#ifdef JYPPX_VISION_CLI_OCR
+           "  ocr --source image.jpg --dictionary dict.txt --det-weights det.pdiparams "
+           "--rec-weights rec.pdiparams [--device cpu --output result.json]\n"
+           "  ocr-train --recipe ocr.json --checkpoint last.checkpoint "
+           "[--resume previous.checkpoint --steps N --output metrics.json]\n"
+           "  ocr-val --recipe ocr-val.json (--checkpoint last.checkpoint | --weights inference.pdiparams) [--output metrics.json]\n"
+#endif
+        ;
     return 0;
   }
   const auto& command = argv[1];
   Arguments args(argv);
+#ifdef JYPPX_VISION_CLI_OCR
+  if (command == "ocr") {
+    const auto source = Path(args.require("source"));
+    const auto dictionary = Path(args.require("dictionary"));
+    const auto detector_weights = Path(args.take("det-weights"));
+    const auto detector_checkpoint = Path(args.take("det-checkpoint"));
+    const auto recognizer_weights = Path(args.take("rec-weights"));
+    const auto recognizer_checkpoint = Path(args.take("rec-checkpoint"));
+    const auto device = args.take("device", "cpu");
+    const auto output = args.take("output");
+    args.check();
+    if (detector_weights.empty() == detector_checkpoint.empty() ||
+        recognizer_weights.empty() == recognizer_checkpoint.empty()) {
+      throw j::InvalidArgument("Select exactly one weights file or checkpoint for each OCR network");
+    }
+    for (const auto& input : {source, dictionary, detector_weights, recognizer_weights,
+                              detector_checkpoint, recognizer_checkpoint})
+      vision_ocr_cli::require_distinct_output(Path(output), input);
+    Emit(vision_ocr_cli::predict(source, detector_weights, detector_checkpoint, recognizer_weights,
+                                 recognizer_checkpoint, dictionary, device).dump(2), output);
+    return 0;
+  }
+  if (command == "ocr-train" || command == "ocr-val") {
+    const auto recipe = Path(args.require("recipe"));
+    const auto training = command == "ocr-train";
+    const auto checkpoint = Path(training ? args.require("checkpoint") : args.take("checkpoint"));
+    const auto weights = training ? std::filesystem::path{} : Path(args.take("weights"));
+    const auto output = args.take("output");
+    const auto resume = training ? Path(args.take("resume")) : std::filesystem::path{};
+    const auto steps = training ? args.number("steps", UINT64_MAX) : 0;
+    args.check();
+    if (training && steps == 0) throw j::InvalidArgument("OCR step limit must be positive");
+    if (!training && checkpoint.empty() == weights.empty())
+      throw j::InvalidArgument("OCR validation requires either --checkpoint or --weights");
+    for (const auto& input : {recipe, checkpoint, resume, weights})
+      vision_ocr_cli::require_distinct_output(Path(output), input);
+    const auto specification = J::parse(Read(recipe));
+    const auto result = training ? vision_ocr_cli::train(recipe, specification, checkpoint, resume, steps)
+                                 : vision_ocr_cli::validate(recipe, specification, checkpoint, weights);
+    Emit(result.dump(2), output);
+    return 0;
+  }
+#endif
   if (command == "version" || command == "--version") {
     args.check();
     std::cout << j::version() << '\n';
@@ -288,6 +343,18 @@ int Run(const std::vector<std::string>& argv) {
            {"pretrained_weights", entry.pretrained_weights},
            {"reference_qualified", entry.reference_qualified},
            {"quality_qualified", entry.quality_qualified}});
+#ifdef JYPPX_VISION_CLI_OCR
+    values.push_back({{"architecture", "ppocrv6_tiny"}, {"task", "ocr"},
+                      {"variant", "tiny"}, {"component", "models_ocr"},
+                      {"revision", "native-ppocrv6-tiny/v1"},
+                      {"input_divisor", 1}, {"fixed_input_size", {0, 0}},
+                      {"minimum_input_size", 1},
+                      {"output_contract", "original_image_quadrilaterals_and_utf8_text"},
+                      {"commands", {"ocr", "ocr-train", "ocr-val"}},
+                      {"requires_external_proposals", false}, {"end_to_end", true},
+                      {"native_training", true}, {"pretrained_weights", true},
+                      {"reference_qualified", false}, {"quality_qualified", false}});
+#endif
     Emit(values.dump(2), output);
     return 0;
   }

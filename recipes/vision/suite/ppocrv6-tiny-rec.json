@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "task": "rec",
+  "manifest": "text-line-annotations.json",
+  "dictionary": "ppocrv6_tiny_dict.txt",
+  "device": "cpu",
+  "height": 48,
+  "width": 320,
+  "batch": 4,
+  "epochs": 10,
+  "seed": 42,
+  "learning_rate": 0.001
+}

@@ -3,14 +3,26 @@
 // Project alias: JYPPX Training Framework
 // Licensed under the Apache License, Version 2.0.
 #include <jyppx/liuding/foundation/error.hpp>
+#include <jyppx/liuding/foundation/random.hpp>
+#include <jyppx/liuding/vision/models/ocr/det_training.hpp>
+#include <jyppx/liuding/vision/models/ocr/ppocrv6_tiny_det.hpp>
 #include <jyppx/liuding/vision/models/ocr/ppocrv6_tiny_rec.hpp>
+#include <jyppx/liuding/vision/models/ocr/rec_training.hpp>
+#ifdef JYPPX_TEST_OCR_PIPELINE
+#include <jyppx/liuding/vision/models/ocr/pipeline.hpp>
+#endif
 
 #include <gtest/gtest.h>
+#include <ATen/Parallel.h>
+#include <torch/optim/sgd.h>
+#include <torch/serialize/archive.h>
+
+#include <sstream>
+#include <map>
 
 #ifdef JYPPX_TEST_OCR_REFERENCE
 #include <jyppx/liuding/interop/safetensors.hpp>
 
-#include <ATen/Parallel.h>
 #include <array>
 #include <cstring>
 #include <filesystem>
@@ -24,8 +36,110 @@ namespace {
 TEST(PpOcrTiny, RejectsUnpinnedAssets) {
   const std::span<const std::byte> empty{};
   EXPECT_THROW(PpOcrV6TinyRecImpl{empty}, CompatibilityError);
+  EXPECT_THROW(PpOcrV6TinyDetImpl{empty}, CompatibilityError);
   EXPECT_THROW(PpOcrV6TinyDictionary{empty}, CompatibilityError);
 }
+
+TEST(PpOcrTiny, RecognitionTraining) {
+  at::set_num_threads(1);
+  torch::manual_seed(72);
+  PpOcrV6TinyRecTraining model;
+  auto images = torch::rand({2, 3, 48, 64}, torch::kFloat32);
+  const RecognitionTargets targets{
+      torch::tensor({{1, 1}, {3, 0}}, torch::kInt64),
+      torch::tensor({{2, 4, 4, 3}, {2, 6, 3, 0}}, torch::kInt64),
+      torch::tensor({2, 1}, torch::kInt64)};
+  auto optimizer = torch::optim::SGD(model->parameters(), torch::optim::SGDOptions(1e-3).momentum(0.9));
+  const auto update = [&](PpOcrV6TinyRecTraining& concrete, torch::optim::SGD& optim) {
+    optim.zero_grad();
+    const auto output = concrete->forward(images, targets);
+    EXPECT_EQ(output.ctc_logits.size(1), 40);
+    EXPECT_EQ(output.nrtr_logits.size(1), 3);
+    const auto losses = ppocrv6_tiny_rec_loss(output, targets);
+    EXPECT_TRUE(losses.total.isfinite().item<bool>());
+    EXPECT_GT(losses.ctc.item<float>(), 0);
+    EXPECT_GT(losses.nrtr.item<float>(), 0);
+    losses.total.backward();
+    EXPECT_TRUE(concrete->named_parameters()["ctc2.weight"].grad().defined());
+    EXPECT_TRUE(concrete->named_parameters()["nrtr_word.weight"].grad().defined());
+    optim.step();
+  };
+  update(model, optimizer);
+  const auto rng = core::get_rng_state(false);
+
+  torch::serialize::OutputArchive state;
+  torch::serialize::OutputArchive optimizer_state;
+  model->save(state);
+  optimizer.save(optimizer_state);
+  std::stringstream serialized_model, serialized_optimizer;
+  state.save_to(serialized_model);
+  optimizer_state.save_to(serialized_optimizer);
+  PpOcrV6TinyRecTraining resumed;
+  auto resumed_optimizer = torch::optim::SGD(resumed->parameters(),
+      torch::optim::SGDOptions(1e-3).momentum(0.9));
+  torch::serialize::InputArchive loaded_model, loaded_optimizer;
+  loaded_model.load_from(serialized_model);
+  loaded_optimizer.load_from(serialized_optimizer);
+  resumed->load(loaded_model);
+  resumed_optimizer.load(loaded_optimizer);
+  core::set_rng_state(rng, false);
+  update(model, optimizer);
+  core::set_rng_state(rng, false);
+  update(resumed, resumed_optimizer);
+  for (const auto& item : model->named_parameters()) {
+    EXPECT_TRUE(torch::equal(item.value(), resumed->named_parameters()[item.key()])) << item.key();
+  }
+  for (const auto& item : model->named_buffers()) {
+    EXPECT_TRUE(torch::equal(item.value(), resumed->named_buffers()[item.key()])) << item.key();
+  }
+  model->eval();
+  EXPECT_EQ(model->recognize(images).size(1), 8);
+}
+
+#ifdef JYPPX_TEST_OCR_PIPELINE
+TEST(PpOcrTiny, DetectionTraining) {
+  at::set_num_threads(1);
+  torch::manual_seed(72);
+  PpOcrV6TinyDetTraining detector;
+  const auto images = torch::rand({2, 3, 64, 96}, torch::kFloat32);
+  const std::array<TextAnnotation, 2> boxes{{
+      {{{{12.F, 10.F}, {60.F, 9.F}, {61.F, 28.F}, {13.F, 29.F}}}, false},
+      {{{{50.F, 39.F}, {79.F, 39.F}, {79.F, 55.F}, {50.F, 55.F}}}, true}}};
+  const auto maps = make_db_targets(64, 96, boxes);
+  EXPECT_GT(maps.shrink.sum().item<float>(), 0);
+  EXPECT_EQ(maps.shrink_mask[45][60].item<float>(), 0.F);
+  EXPECT_GT(maps.threshold_mask.sum().item<float>(), maps.shrink.sum().item<float>());
+  const auto duplicate = [](const Tensor& map) { return torch::stack({map, map}); };
+  const DetectionTargets targets{duplicate(maps.shrink), duplicate(maps.shrink_mask),
+                                 duplicate(maps.threshold), duplicate(maps.threshold_mask)};
+  auto optimizer = torch::optim::SGD(detector->parameters(), 1e-3);
+  const auto output = detector->forward(images);
+  auto loss = ppocrv6_tiny_det_loss(output, targets);
+  EXPECT_TRUE(loss.total.isfinite().item<bool>());
+  EXPECT_GT(loss.main.item<float>(), 0);
+  for (const auto& aux : loss.auxiliary) EXPECT_GT(aux.item<float>(), 0);
+  loss.total.backward();
+  std::map<std::string, std::pair<Tensor, Tensor>> before;
+  for (const auto& param : detector->named_parameters()) {
+    const auto name = param.key().substr(0, param.key().find('.'));
+    if (!name.starts_with("aux") && name != "main") continue;
+    const auto gradient = param.value().grad();
+    ASSERT_TRUE(gradient.defined()) << param.key();
+    EXPECT_TRUE(gradient.isfinite().all().item<bool>()) << param.key();
+    if (gradient.abs().sum().item<float>() > 0 && !before.contains(name))
+      before.emplace(name, std::make_pair(param.value(), param.value().detach().clone()));
+  }
+  EXPECT_EQ(before.size(), 4U);
+  const auto original = detector->parameters().front().detach().clone();
+  optimizer.step();
+  EXPECT_FALSE(torch::equal(original, detector->parameters().front()));
+  for (const auto& [head, parameter] : before)
+    EXPECT_FALSE(torch::equal(parameter.first, parameter.second)) << head;
+  detector->eval();
+  torch::NoGradGuard guard;
+  EXPECT_EQ(detector->detect(images).sizes(), (std::vector<std::int64_t>{2, 1, 64, 96}));
+}
+#endif
 
 #ifdef JYPPX_TEST_OCR_REFERENCE
 std::vector<std::byte> read(const std::filesystem::path& path) {
@@ -43,13 +157,13 @@ std::vector<std::byte> read(const std::filesystem::path& path) {
 }
 
 Tensor reference(const interop::SafeTensorsView& view, std::string_view name,
-                 at::IntArrayRef shape) {
-  auto tensor = torch::empty(shape, torch::kFloat32);
+                 at::IntArrayRef shape, Dtype dtype = torch::kFloat32) {
+  auto tensor = torch::empty(shape, dtype);
   const auto bytes = view.tensor_bytes(name);
   if (bytes.size() != tensor.nbytes()) {
     throw std::runtime_error("Bad OCR reference tensor length");
   }
-  std::memcpy(tensor.data_ptr<float>(), bytes.data(), bytes.size());
+  std::memcpy(tensor.data_ptr(), bytes.data(), bytes.size());
   return tensor;
 }
 
@@ -63,6 +177,117 @@ std::string source_key(const std::string& key) {
   if (suffix == "running_var") return prefix + "w_2";
   throw std::runtime_error("Unknown OCR state field");
 }
+
+TEST(PpOcrTiny, DetectorReference) {
+  const auto directory = std::filesystem::current_path();
+  const auto weights = read(directory / "detector.pdiparams");
+  const auto state_bytes = read(directory / "detector_state.safetensors");
+  const auto fixture = read(directory / "detector_forward.safetensors");
+  const interop::SafeTensorsView state(state_bytes), outputs(fixture);
+  at::set_num_threads(1);
+  torch::NoGradGuard guard;
+  PpOcrV6TinyDet model(weights);
+  ASSERT_EQ(model->named_parameters().size(), 162);
+  ASSERT_TRUE(model->named_buffers().is_empty());
+  ASSERT_EQ(state.directory().tensors.size(), 162);
+  for (const auto& entry : model->named_parameters()) {
+    EXPECT_TRUE(torch::equal(
+        entry.value(), reference(state, source_key(entry.key()), entry.value().sizes())))
+        << entry.key();
+  }
+  for (const auto [height, width] :
+       std::array<std::pair<std::int64_t, std::int64_t>, 3>{{{32, 32}, {64, 96}, {128, 160}}}) {
+    SCOPED_TRACE(height);
+    const auto suffix = std::to_string(height);
+    const auto images = reference(outputs, "input_" + suffix, {2, 3, height, width});
+    const auto expected = reference(outputs, "output_" + suffix, {2, 1, height, width});
+    const auto actual = model->forward(images);
+    ASSERT_EQ(actual.sizes(), expected.sizes());
+    const auto max_error = (actual - expected).abs().max().item<double>();
+    RecordProperty("detector_max_abs_" + suffix, max_error);
+    EXPECT_TRUE(torch::allclose(actual, expected, 2e-4, 2e-5)) << max_error;
+    EXPECT_TRUE(torch::equal(actual > 0.2, expected > 0.2));
+  }
+  EXPECT_THROW(model->forward(torch::zeros({1, 3, 48, 64})), InvalidArgument);
+}
+
+TEST(PpOcrTiny, TrainingLossReference) {
+  at::set_num_threads(1);
+  const auto fixture = read("training_loss.safetensors");
+  const interop::SafeTensorsView view(fixture);
+  const auto close = [](std::string_view name, const Tensor& actual, const Tensor& expected) {
+    SCOPED_TRACE(name);
+    EXPECT_TRUE(torch::allclose(actual, expected.reshape(actual.sizes()), 2e-4, 2e-5))
+        << (actual - expected.reshape(actual.sizes())).abs().max().item<double>();
+  };
+  const RecognitionTargets targets{reference(view, "labels", {2, 2}, torch::kInt64),
+                                   reference(view, "tokens", {2, 4}, torch::kInt64),
+                                   reference(view, "lengths", {2}, torch::kInt64)};
+  RecognitionTrainingOutput rec{
+      reference(view, "ctc", {2, 40, ppocrv6_tiny_rec_classes}).set_requires_grad(true),
+      reference(view, "nrtr", {2, 3, ppocrv6_tiny_nrtr_classes}).set_requires_grad(true)};
+  const auto recognition_loss = ppocrv6_tiny_rec_loss(rec, targets);
+  close("ctc_loss", recognition_loss.ctc, reference(view, "ctc_loss", {}));
+  close("nrtr_loss", recognition_loss.nrtr, reference(view, "nrtr_loss", {}));
+  recognition_loss.total.backward();
+  close("ctc_gradient", rec.ctc_logits.grad(), reference(view, "ctc_gradient", rec.ctc_logits.sizes()));
+  close("nrtr_gradient", rec.nrtr_logits.grad(), reference(view, "nrtr_gradient", rec.nrtr_logits.sizes()));
+
+  constexpr std::array fields{"maps", "aux_maps_p4", "aux_maps_p3", "aux_maps_p2"};
+  std::array<Tensor, 4> predictions;
+  for (std::size_t i = 0; i < fields.size(); ++i)
+    predictions[i] = reference(view, fields[i], {2, 3, 8, 11}).set_requires_grad(true);
+  const DetectionTargets supervision{
+      reference(view, "shrink", {2, 8, 11}), reference(view, "shrink_mask", {2, 8, 11}),
+      reference(view, "threshold", {2, 8, 11}), reference(view, "threshold_mask", {2, 8, 11})};
+  const auto det = ppocrv6_tiny_det_loss(
+      {predictions[0], {predictions[1], predictions[2], predictions[3]}}, supervision);
+  close("db_loss", det.total, reference(view, "db_loss", {}));
+  close("db_main", det.main, reference(view, "db_main", {}));
+  for (std::size_t i = 0; i < det.auxiliary.size(); ++i) {
+    const auto key = "db_aux" + std::to_string(i);
+    close(key, det.auxiliary[i], reference(view, key, {}));
+  }
+  det.total.backward();
+  for (std::size_t i = 0; i < fields.size(); ++i) {
+    const auto key = std::string(fields[i]) + "_gradient";
+    close(key, predictions[i].grad(), reference(view, key, predictions[i].sizes()));
+  }
+}
+
+#ifdef JYPPX_TEST_OCR_PIPELINE
+TEST(PpOcrTiny, WholeImage) {
+  const auto dir = std::filesystem::current_path();
+  const auto detector = read(dir / "detector.pdiparams");
+  const auto recognizer = read(dir / "inference.pdiparams");
+  const auto dictionary = read(dir / "dictionary.txt");
+  const auto asset = read(dir / "pipeline_image.safetensors");
+  const interop::SafeTensorsView image_file(asset);
+  std::vector<std::int64_t> shape;
+  for (auto dimension : image_file.directory().tensors.at(0).shape) {
+    shape.push_back(static_cast<std::int64_t>(dimension));
+  }
+  const auto image = reference(image_file, "image_rgb", shape, torch::kUInt8);
+  at::set_num_threads(1);
+  PpOcrV6TinyPipeline pipeline(detector, recognizer, dictionary);
+  const auto result = pipeline.recognize(image);
+  ASSERT_FALSE(result.empty());
+  EXPECT_TRUE(pipeline.recognize(torch::full({64, 64, 3}, 255, torch::kUInt8)).empty());
+  RecordProperty("recognized_lines", static_cast<int>(result.size()));
+  bool nonempty = false;
+  for (const auto& line : result) {
+    nonempty |= !line.recognition.text.empty();
+    EXPECT_GE(line.region.detection_score, 0.4);
+    for (const auto& point : line.region.vertices) {
+      EXPECT_GE(point.x, 0);
+      EXPECT_GE(point.y, 0);
+      EXPECT_LT(point.x, image.size(1));
+      EXPECT_LT(point.y, image.size(0));
+    }
+  }
+  EXPECT_TRUE(nonempty);
+}
+#endif
 
 TEST(PpOcrTiny, PaddleReference) {
   const auto directory = std::filesystem::current_path();

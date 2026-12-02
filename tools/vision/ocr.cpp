@@ -1,0 +1,729 @@
+// Copyright 2026 JYPPX Training Framework Contributors
+// Product: 六丁炼算 (Liuding Forge)
+// Project alias: JYPPX Training Framework
+// Licensed under the Apache License, Version 2.0.
+#include "ocr.hpp"
+
+#include <jyppx/liuding/data_image/image_decoder.hpp>
+#include <jyppx/liuding/foundation/error.hpp>
+#include <jyppx/liuding/foundation/random.hpp>
+#include <jyppx/liuding/foundation/sha256.hpp>
+#include <jyppx/liuding/interop/file_state_archive.hpp>
+#include <jyppx/liuding/vision/models/ocr/pipeline.hpp>
+
+#include <torch/optim/adam.h>
+#include <torch/serialize/archive.h>
+
+#include <algorithm>
+#include <cmath>
+#include <fstream>
+#include <map>
+#include <memory>
+#include <nlohmann/json.hpp>
+#include <numeric>
+#include <set>
+#include <sstream>
+#include <type_traits>
+
+namespace vision_ocr_cli {
+namespace {
+
+namespace j = jyppx::liuding;
+namespace o = j::models::ocr;
+namespace im = j::data::image;
+namespace fs = std::filesystem;
+using Json = nlohmann::json;
+using torch::Device;
+using torch::Tensor;
+constexpr std::uint64_t kMetadataBytes = 1U << 20;
+constexpr std::uint64_t kStateBytes = 256U << 20;
+constexpr auto kParticipant = "ppocrv6-tiny";
+
+std::string read(const fs::path& path, std::uint64_t limit) {
+  const auto bytes = fs::file_size(path);
+  if (bytes == 0 || bytes > limit)
+    throw j::ResourceExhausted("Invalid OCR input file size");
+  std::string result(static_cast<std::size_t>(bytes), '\0');
+  std::ifstream input(path, std::ios::binary);
+  input.read(result.data(), static_cast<std::streamsize>(bytes));
+  if (!input || input.peek() != std::char_traits<char>::eof())
+    throw j::IoError("OCR input file changed or could not be read");
+  return result;
+}
+
+auto bytes(const std::string& value) { return std::as_bytes(std::span(value)); }
+
+std::string string_from(std::span<const std::byte> value) {
+  return {reinterpret_cast<const char*>(value.data()), value.size()};
+}
+
+Tensor image(const std::string& encoded) {
+  im::ImageDecodeOptions options;
+  options.channels = im::ImageChannels::rgb;
+  options.layout = im::ImageLayout::hwc;
+  options.limits.max_dimension = 16384;
+  options.limits.max_pixels = 64000000;
+  auto decoded = im::decode_image(bytes(encoded), options);
+  if (decoded.tensor.scalar_type() != torch::kUInt8)
+    throw j::InvalidArgument("OCR images must decode to uint8 RGB");
+  return decoded.tensor;
+}
+
+void fields(const Json& value,
+            std::initializer_list<std::string_view> allowed) {
+  if (!value.is_object()) throw j::InvalidArgument("Expected OCR JSON object");
+  for (auto it = value.begin(); it != value.end(); ++it) {
+    if (std::find(allowed.begin(), allowed.end(), it.key()) == allowed.end())
+      throw j::InvalidArgument("Unknown OCR field: " + it.key());
+  }
+}
+
+fs::path resolve(const fs::path& base, const Json& value) {
+  const auto& text = value.get_ref<const std::string&>();
+  const fs::path path(std::u8string(text.begin(), text.end()));
+  if (path.empty()) throw j::InvalidArgument("Empty OCR input path");
+  return (base / path).lexically_normal();
+}
+
+struct Recipe {
+  bool recognition;
+  fs::path manifest;
+  std::string dictionary;
+  Device device;
+  int height;
+  int width;
+  std::size_t batch;
+  std::uint64_t epochs;
+  std::uint64_t seed;
+  double learning_rate;
+
+  Json identity() const {
+    return {{"task", recognition ? "rec" : "det"},
+            {"device", device.str()},
+            {"height", height},
+            {"width", width},
+            {"batch", batch},
+            {"epochs", epochs},
+            {"seed", seed},
+            {"learning_rate", learning_rate},
+            {"dictionary_sha256",
+             recognition ? j::sha256_hex(bytes(dictionary)) : ""}};
+  }
+};
+
+Recipe parse_recipe(const fs::path& path, const Json& json) {
+  fields(json, {"schema_version", "task", "manifest", "dictionary", "device",
+                "height", "width", "batch", "epochs", "seed", "learning_rate"});
+  const auto task = json.at("task").get<std::string>();
+  if (json.at("schema_version") != 1 || (task != "rec" && task != "det"))
+    throw j::InvalidArgument("Unsupported OCR recipe version or task");
+  for (const auto* key : {"height", "width", "batch", "epochs", "seed"}) {
+    if (json.contains(key) && !json.at(key).is_number_unsigned())
+      throw j::InvalidArgument(
+          std::string("OCR recipe requires an unsigned integer: ") + key);
+  }
+  const bool rec = task == "rec";
+  if (!rec && json.contains("dictionary"))
+    throw j::InvalidArgument("Detection recipe takes no dictionary");
+  const auto base = fs::absolute(path).parent_path();
+  Recipe recipe{rec,
+                resolve(base, json.at("manifest")),
+                rec ? read(resolve(base, json.at("dictionary")), kMetadataBytes)
+                    : std::string{},
+                Device(json.value("device", std::string("cpu"))),
+                rec ? 48 : 640,
+                rec ? 320 : 640,
+                json.value("batch", std::size_t{2}),
+                json.value("epochs", std::uint64_t{1}),
+                json.value("seed", std::uint64_t{42}),
+                json.value("learning_rate", 0.001)};
+  const auto dimension = [&](const char* key, int default_value) {
+    const auto value =
+        json.value(key, static_cast<std::uint64_t>(default_value));
+    if (value > 4000)
+      throw j::InvalidArgument("OCR canvas dimension exceeds 4000");
+    return static_cast<int>(value);
+  };
+  recipe.height = dimension("height", recipe.height);
+  recipe.width = dimension("width", recipe.width);
+  if ((!recipe.device.is_cpu() && !recipe.device.is_cuda()) ||
+      recipe.batch == 0 || recipe.batch > 64 || recipe.epochs == 0 ||
+      recipe.epochs > 10000 || !std::isfinite(recipe.learning_rate) ||
+      recipe.learning_rate <= 0 ||
+      (rec &&
+       (recipe.height != 48 || recipe.width < 32 || recipe.width > 3200)) ||
+      (!rec &&
+       (recipe.height < 64 || recipe.height > 4000 || recipe.height % 32 ||
+        recipe.width < 64 || recipe.width > 4000 || recipe.width % 32))) {
+    throw j::InvalidArgument(
+        "Invalid OCR recipe device, canvas, batch, epochs or learning rate");
+  }
+  return recipe;
+}
+
+struct Example {
+  fs::path path;
+  std::string digest;
+  std::string text;
+  std::vector<o::TextAnnotation> boxes;
+};
+
+double area(const std::array<o::OcrPoint, 4>& quad) {
+  double twice_area = 0;
+  for (std::size_t i = 0; i < quad.size(); ++i) {
+    const auto& a = quad[i];
+    const auto& b = quad[(i + 1) % quad.size()];
+    twice_area +=
+        static_cast<double>(a.x) * b.y - static_cast<double>(b.x) * a.y;
+  }
+  return std::abs(twice_area) / 2;
+}
+
+constexpr auto kImageBytes = 64U << 20;
+
+struct Dataset {
+  std::vector<Example> entries;
+  std::string identity;
+};
+
+Json parse_manifest(const fs::path& path, std::string_view source,
+                    bool recognition) {
+  if (source.starts_with("\xEF\xBB\xBF")) source.remove_prefix(3);
+  if (path.extension() != ".txt") return Json::parse(source);
+  auto result = Json::array();
+  while (!source.empty()) {
+    const auto newline = source.find('\n');
+    auto line = source.substr(0, newline);
+    source.remove_prefix(newline == source.npos ? source.size() : newline + 1);
+    if (line.ends_with('\r')) line.remove_suffix(1);
+    if (line.empty()) continue;
+    const auto tab = line.find('\t');
+    if (tab == line.npos || tab == 0 || tab + 1 == line.size())
+      throw j::InvalidArgument("OCR TSV manifest expects path<TAB>label");
+    const auto image_name = line.substr(0, tab);
+    const auto label = line.substr(tab + 1);
+    if (recognition) {
+      result.push_back({{"image", image_name}, {"text", label}});
+    } else {
+      const auto regions = Json::parse(label);
+      if (!regions.is_array() || regions.size() > 3000)
+        throw j::InvalidArgument("Invalid PaddleOCR region list");
+      auto boxes = Json::array();
+      for (const auto& region : regions) {
+        const auto& text =
+            region.at("transcription").get_ref<const std::string&>();
+        boxes.push_back(
+            {{"quad", region.at("points")}, {"ignore", text == "###"}});
+      }
+      result.push_back({{"image", image_name}, {"boxes", std::move(boxes)}});
+    }
+    if (result.size() > 1000000)
+      throw j::ResourceExhausted("OCR manifest entry budget exceeded");
+  }
+  return result;
+}
+
+Dataset load_dataset(const Recipe& recipe) {
+  const auto manifest = read(recipe.manifest, 64U << 20);
+  const auto entries =
+      parse_manifest(recipe.manifest, manifest, recipe.recognition);
+  if (!entries.is_array() || entries.empty() || entries.size() > 1000000)
+    throw j::InvalidArgument("OCR manifest requires 1 through 1000000 entries");
+  Dataset data;
+  data.entries.reserve(entries.size());
+  j::Sha256 hash;
+  hash.update(bytes(manifest));
+  std::map<fs::path, std::string> digests;
+  for (const auto& entry : entries) {
+    fields(entry, {"image", recipe.recognition ? "text" : "boxes"});
+    Example example;
+    example.path = resolve(recipe.manifest.parent_path(), entry.at("image"));
+    if (recipe.recognition) {
+      example.text = entry.at("text").get<std::string>();
+    } else {
+      const auto& boxes = entry.at("boxes");
+      if (!boxes.is_array() || boxes.size() > 3000)
+        throw j::InvalidArgument("Invalid OCR quadrilateral list");
+      for (const auto& box : boxes) {
+        fields(box, {"quad", "ignore"});
+        const auto vertices =
+            box.at("quad").get<std::array<std::array<float, 2>, 4>>();
+        o::TextAnnotation annotation;
+        annotation.ignore = box.value("ignore", false);
+        for (std::size_t i = 0; i < vertices.size(); ++i) {
+          const auto [x, y] = vertices[i];
+          if (!(x >= 0 && x <= 16383 && y >= 0 && y <= 16383))
+            throw j::InvalidArgument("Invalid OCR annotation coordinate");
+          annotation.vertices[i] = {x, y};
+        }
+        const auto polygon_area = area(annotation.vertices);
+        if (polygon_area == 0 ||
+            o::ocr_intersection_area(annotation.vertices,
+                                     annotation.vertices) == 0)
+          throw j::InvalidArgument(
+              "OCR annotation must be an ordered convex quadrilateral");
+        example.boxes.push_back(annotation);
+      }
+    }
+    auto [it, inserted] = digests.try_emplace(example.path);
+    if (inserted)
+      it->second = j::sha256_hex(bytes(read(example.path, kImageBytes)));
+    example.digest = it->second;
+    hash.update(bytes(example.digest));
+    data.entries.push_back(std::move(example));
+  }
+  data.identity = j::sha256_digest_hex(hash.finish());
+  return data;
+}
+
+Tensor image(const Example& example) {
+  const auto encoded = read(example.path, kImageBytes);
+  if (j::sha256_hex(bytes(encoded)) != example.digest)
+    throw j::CompatibilityError("OCR image changed after manifest scan");
+  const auto pixels = image(encoded);
+  for (const auto& box : example.boxes) {
+    for (const auto& point : box.vertices) {
+      if (point.x > static_cast<float>(pixels.size(1) - 1) ||
+          point.y > static_cast<float>(pixels.size(0) - 1))
+        throw j::InvalidArgument(
+            "OCR annotation lies outside the decoded image");
+    }
+  }
+  return pixels;
+}
+
+std::vector<std::size_t> order(std::size_t size, std::uint64_t seed,
+                               std::uint64_t epoch) {
+  std::vector<std::size_t> indices(size);
+  std::iota(indices.begin(), indices.end(), std::size_t{0});
+  std::vector<std::uint64_t> keys(size);
+  for (std::size_t i = 0; i < size; ++i)
+    keys[i] = j::core::derive_seed(seed, i, epoch);
+  std::stable_sort(indices.begin(), indices.end(),
+                   [&](auto a, auto b) { return keys[a] < keys[b]; });
+  return indices;
+}
+
+j::interop::FileStateArchiveOptions archive_options(bool read_only) {
+  j::interop::FileStateArchiveOptions settings;
+  settings.max_artifact_bytes = kStateBytes + 8 * kMetadataBytes;
+  settings.max_field_bytes = kStateBytes;
+  settings.read_only = read_only;
+  return settings;
+}
+
+using Module = std::shared_ptr<torch::nn::Module>;
+
+void save(const fs::path& path, const Json& metadata, const Module& model,
+          const torch::optim::Adam& optimizer, bool gpu) {
+  torch::serialize::OutputArchive state, network, optim, random;
+  model->save(network);
+  optimizer.save(optim);
+  const auto rng = j::core::get_rng_state(gpu);
+  random.write("cpu", rng.cpu);
+  for (std::size_t i = 0; i < rng.cuda.size(); ++i)
+    random.write("device_" + std::to_string(i), rng.cuda[i]);
+  random.write("count",
+               torch::tensor(static_cast<std::int64_t>(rng.cuda.size())));
+  random.write("version",
+               torch::tensor(static_cast<std::int64_t>(rng.format_version)));
+  state.write("model", network);
+  state.write("optimizer", optim);
+  state.write("rng", random);
+  std::ostringstream stream(std::ios::binary);
+  state.save_to(stream);
+  j::interop::FileStateArchive archive(path, archive_options(false));
+  archive.begin({{kParticipant,
+                  1,
+                  j::RestoreLevel::bounded,
+                  {{"metadata", "application/json", kMetadataBytes, true},
+                   {"state", "application/octet-stream", kStateBytes, true}},
+                  {"Backend kernels may be nondeterministic."}}});
+  auto& writer = archive.writer_for(kParticipant);
+  writer.write_blob("metadata", bytes(metadata.dump()));
+  writer.write_blob("state", bytes(stream.str()));
+  archive.commit();
+}
+
+struct Checkpoint {
+  j::interop::FileStateArchive archive;
+  Json metadata;
+
+  explicit Checkpoint(const fs::path& path)
+      : archive(path, archive_options(true)) {
+    const auto& reader = archive.reader_for(kParticipant);
+    if (reader.manifest().schema_version != 1)
+      throw j::CompatibilityError("Unsupported OCR checkpoint schema");
+    metadata =
+        Json::parse(string_from(reader.read_blob("metadata", kMetadataBytes)));
+  }
+
+  void load(const Module& model, std::string_view task, const Device& device,
+            torch::optim::Adam* optimizer = nullptr) {
+    if (metadata.at("recipe").at("task").get_ref<const std::string&>() != task)
+      throw j::CompatibilityError("OCR checkpoint task mismatch");
+    const auto payload =
+        archive.reader_for(kParticipant).read_blob("state", kStateBytes);
+    torch::serialize::InputArchive state, network;
+    state.load_from(reinterpret_cast<const char*>(payload.data()),
+                    payload.size(), device);
+    state.read("model", network);
+    model->load(network);
+    if (optimizer) {
+      torch::serialize::InputArchive optim, random;
+      state.read("optimizer", optim);
+      optimizer->load(optim);
+      state.read("rng", random);
+      j::core::RngState rng;
+      Tensor count, version;
+      random.read("cpu", rng.cpu);
+      random.read("count", count);
+      random.read("version", version);
+      const auto devices = count.item<std::int64_t>();
+      if (devices < 0 || devices > 128 ||
+          version.item<std::int64_t>() != j::core::kRngStateFormatVersion)
+        throw j::CompatibilityError("Invalid OCR checkpoint RNG metadata");
+      rng.cpu = rng.cpu.cpu();
+      for (std::int64_t i = 0; i < devices; ++i) {
+        Tensor state_tensor;
+        random.read("device_" + std::to_string(i), state_tensor);
+        rng.cuda.push_back(state_tensor.cpu());
+      }
+      j::core::set_rng_state(rng, device.is_cuda());
+    }
+  }
+};
+
+o::OcrDetector load_detector(const fs::path& weights,
+                             const fs::path& checkpoint, const Device& device) {
+  if (!weights.empty()) {
+    o::PpOcrV6TinyDet model(bytes(read(weights, kImageBytes)));
+    model->to(device);
+    return model;
+  }
+  o::PpOcrV6TinyDetTraining model;
+  model->to(device);
+  Checkpoint(checkpoint).load(model.ptr(), "det", device);
+  model->eval();
+  return model;
+}
+
+o::OcrRecognizer load_recognizer(const fs::path& weights,
+                                 const fs::path& checkpoint,
+                                 const Device& device) {
+  if (!weights.empty()) {
+    o::PpOcrV6TinyRec model(bytes(read(weights, kImageBytes)));
+    model->to(device);
+    return model;
+  }
+  o::PpOcrV6TinyRecTraining model;
+  model->to(device);
+  Checkpoint(checkpoint).load(model.ptr(), "rec", device);
+  model->eval();
+  return model;
+}
+
+o::DetectionTargets detection_batch(
+    const std::vector<o::DetectionTargets>& targets, const Device& device) {
+  return [&]<typename... Field>(Field... field) {
+    const auto stack = [&](auto member) {
+      std::vector<Tensor> values;
+      for (const auto& item : targets) values.push_back(item.*member);
+      return torch::stack(values).to(device);
+    };
+    return o::DetectionTargets{stack(field)...};
+  }(&o::DetectionTargets::shrink, &o::DetectionTargets::shrink_mask,
+         &o::DetectionTargets::threshold, &o::DetectionTargets::threshold_mask);
+}
+
+std::size_t edit_distance(const std::vector<std::int64_t>& a,
+                          const std::vector<std::int64_t>& b) {
+  std::vector<std::size_t> row(b.size() + 1);
+  std::iota(row.begin(), row.end(), std::size_t{0});
+  for (std::size_t i = 0; i < a.size(); ++i) {
+    auto previous = row[0]++;
+    for (std::size_t k = 0; k < b.size(); ++k) {
+      const auto next = row[k + 1];
+      row[k + 1] = std::min({row[k] + 1, next + 1, previous + (a[i] != b[k])});
+      previous = next;
+    }
+  }
+  return row.back();
+}
+
+double ratio(std::uint64_t numerator, std::uint64_t denominator) {
+  return denominator
+             ? static_cast<double>(numerator) / static_cast<double>(denominator)
+             : 0;
+}
+
+struct DetectionMetrics {
+  std::uint64_t ground_truth = 0, predicted = 0, matched = 0;
+
+  void observe(const std::vector<o::TextAnnotation>& boxes,
+               const std::vector<o::TextRegion>& regions) {
+    ground_truth += std::count_if(boxes.begin(), boxes.end(),
+                                  [](const auto& b) { return !b.ignore; });
+    std::vector<bool> used(boxes.size());
+    for (const auto& region : regions) {
+      const auto region_area = area(region.vertices);
+      if (region_area <= 0) continue;
+      if (std::any_of(boxes.begin(), boxes.end(), [&](const auto& b) {
+            return b.ignore &&
+                   o::ocr_intersection_area(b.vertices, region.vertices) >
+                       .5 * region_area;
+          }))
+        continue;
+      ++predicted;
+      std::size_t best = boxes.size();
+      double best_iou = .5;
+      for (std::size_t i = 0; i < boxes.size(); ++i) {
+        if (boxes[i].ignore || used[i]) continue;
+        const auto overlap =
+            o::ocr_intersection_area(boxes[i].vertices, region.vertices);
+        const auto iou =
+            overlap / (area(boxes[i].vertices) + region_area - overlap);
+        if (iou > best_iou) {
+          best = i;
+          best_iou = iou;
+        }
+      }
+      if (best != boxes.size()) {
+        used[best] = true;
+        ++matched;
+      }
+    }
+  }
+};
+
+}  // namespace
+
+void require_distinct_output(const fs::path& output, const fs::path& input) {
+  if (output.empty() || input.empty()) return;
+  if (fs::weakly_canonical(output) == fs::weakly_canonical(input) ||
+      (fs::exists(output) && fs::exists(input) &&
+       fs::equivalent(output, input))) {
+    throw j::InvalidArgument("OCR output path aliases an input file");
+  }
+}
+
+Json predict(const fs::path& source, const fs::path& detector_weights,
+             const fs::path& detector_checkpoint,
+             const fs::path& recognizer_weights,
+             const fs::path& recognizer_checkpoint, const fs::path& dictionary,
+             const std::string& device_name) {
+  const Device device(device_name);
+  if (!device.is_cpu() && !device.is_cuda())
+    throw j::InvalidArgument("OCR device must be CPU or CUDA/HIP");
+  auto detector = load_detector(detector_weights, detector_checkpoint, device);
+  auto recognizer =
+      load_recognizer(recognizer_weights, recognizer_checkpoint, device);
+  const auto chars = read(dictionary, kMetadataBytes);
+  o::PpOcrV6TinyPipeline pipeline(std::move(detector), std::move(recognizer),
+                                  bytes(chars), device);
+  auto lines = Json::array();
+  for (const auto& line :
+       pipeline.recognize(image(read(source, kImageBytes)))) {
+    auto polygon = Json::array();
+    for (const auto& point : line.region.vertices)
+      polygon.push_back({point.x, point.y});
+    lines.push_back({{"quad", std::move(polygon)},
+                     {"detection_score", line.region.detection_score},
+                     {"text", line.recognition.text},
+                     {"recognition_score", line.recognition.confidence}});
+  }
+  return {{"schema_version", 1}, {"lines", std::move(lines)}};
+}
+
+Json train(const fs::path& path, const Json& specification,
+           const fs::path& checkpoint, const fs::path& resume,
+           std::uint64_t steps) {
+  const auto recipe = parse_recipe(path, specification);
+  const auto data = load_dataset(recipe);
+  require_distinct_output(checkpoint, path);
+  require_distinct_output(checkpoint, recipe.manifest);
+  if (recipe.recognition)
+    require_distinct_output(checkpoint,
+                            resolve(fs::absolute(path).parent_path(),
+                                    specification.at("dictionary")));
+  // An existing destination must either be the explicit resume input or be
+  // left untouched. The archive serializes concurrent publication requests.
+  if (fs::exists(checkpoint) &&
+      (resume.empty() || !fs::equivalent(checkpoint, resume)))
+    throw j::InvalidArgument(
+        "OCR checkpoint destination must be new or the selected resume "
+        "checkpoint");
+  const auto batches = (data.entries.size() + recipe.batch - 1) / recipe.batch;
+  const auto total = recipe.epochs * batches;
+  const auto identity = recipe.identity();
+  const bool gpu = recipe.device.is_cuda();
+  j::core::manual_seed(recipe.seed, gpu);
+  o::PpOcrV6TinyRecTraining rec{nullptr};
+  o::PpOcrV6TinyDetTraining det{nullptr};
+  std::unique_ptr<o::PpOcrV6TinyDictionary> dictionary;
+  Module model;
+  if (recipe.recognition) {
+    dictionary =
+        std::make_unique<o::PpOcrV6TinyDictionary>(bytes(recipe.dictionary));
+    rec = o::PpOcrV6TinyRecTraining();
+    model = rec.ptr();
+  } else {
+    det = o::PpOcrV6TinyDetTraining();
+    model = det.ptr();
+  }
+  model->to(recipe.device);
+  model->train();
+  torch::optim::Adam optimizer(model->parameters(),
+                               torch::optim::AdamOptions(recipe.learning_rate));
+  std::uint64_t start = 0;
+  if (!resume.empty()) {
+    Checkpoint saved(resume);
+    if (saved.metadata.at("recipe") != identity ||
+        saved.metadata.at("dataset_sha256") != data.identity)
+      throw j::CompatibilityError(
+          "OCR resume requires the same recipe and image content");
+    start = saved.metadata.at("next_step").get<std::uint64_t>();
+    if (start >= total)
+      throw j::InvalidArgument("OCR checkpoint has no pending updates");
+    saved.load(model, recipe.recognition ? "rec" : "det", recipe.device,
+               &optimizer);
+  }
+  const auto end = start + std::min(total - start, steps);
+  std::vector<std::size_t> indices;
+  double last_loss = 0;
+  for (auto step = start; step < end; ++step) {
+    const auto epoch = step / batches;
+    if (indices.empty() || step % batches == 0)
+      indices = order(data.entries.size(), recipe.seed, epoch);
+    const auto first = (step % batches) * recipe.batch;
+    const auto stop = std::min(first + recipe.batch, data.entries.size());
+    std::vector<Tensor> images;
+    std::vector<std::string> labels;
+    std::vector<o::DetectionTargets> targets;
+    for (auto i = first; i < stop; ++i) {
+      const auto& sample = data.entries[indices[i]];
+      const auto pixels = image(sample);
+      if (recipe.recognition) {
+        images.push_back(
+            o::prepare_ocr_line(pixels, recipe.width, recipe.height));
+        labels.push_back(sample.text);
+      } else {
+        images.push_back(
+            o::prepare_ocr_detection(pixels, recipe.height, recipe.width));
+        auto boxes = sample.boxes;
+        for (auto& box : boxes) {
+          for (auto& point : box.vertices) {
+            point.x *= static_cast<float>(recipe.width) /
+                       static_cast<float>(pixels.size(1));
+            point.y *= static_cast<float>(recipe.height) /
+                       static_cast<float>(pixels.size(0));
+          }
+        }
+        const auto fraction =
+            static_cast<double>(epoch) / static_cast<double>(recipe.epochs);
+        targets.push_back(
+            o::make_db_targets(recipe.height, recipe.width, boxes, fraction));
+      }
+    }
+    optimizer.zero_grad();
+    const auto batch = torch::stack(images).to(recipe.device);
+    Tensor loss;
+    if (recipe.recognition) {
+      const auto encoded = o::encode_recognition_targets(*dictionary, labels);
+      loss =
+          o::ppocrv6_tiny_rec_loss(rec->forward(batch, encoded), encoded).total;
+    } else {
+      loss = o::ppocrv6_tiny_det_loss(det->forward(batch),
+                                      detection_batch(targets, recipe.device))
+                 .total;
+    }
+    last_loss = loss.item<double>();
+    if (!std::isfinite(last_loss))
+      throw j::InvalidArgument("Nonfinite OCR training loss");
+    loss.backward();
+    optimizer.step();
+  }
+  Json metadata{{"recipe", identity},
+                {"dataset_sha256", data.identity},
+                {"next_step", end}};
+  save(checkpoint, metadata, model, optimizer, gpu);
+  metadata["completed"] = end == total;
+  metadata["last_loss"] = last_loss;
+  metadata["updates"] = end - start;
+  return metadata;
+}
+
+Json validate(const fs::path& path, const Json& specification,
+              const fs::path& checkpoint, const fs::path& weights) {
+  const auto recipe = parse_recipe(path, specification);
+  const auto data = load_dataset(recipe);
+  torch::NoGradGuard guard;
+  Json result{{"schema_version", 1},
+              {"dataset_sha256", data.identity},
+              {"samples", data.entries.size()}};
+  if (recipe.recognition) {
+    o::PpOcrV6TinyDictionary dictionary(bytes(recipe.dictionary));
+    auto model = load_recognizer(weights, checkpoint, recipe.device);
+    std::uint64_t errors = 0, characters = 0, exact = 0;
+    for (const auto& sample : data.entries) {
+      const auto input =
+          o::prepare_ocr_line(image(sample), recipe.width, recipe.height);
+      const auto batch = input.unsqueeze(0).to(recipe.device);
+      const auto decoded = dictionary.decode(std::visit(
+          [&](auto& network) {
+            if constexpr (std::is_same_v<std::decay_t<decltype(network)>,
+                                         o::PpOcrV6TinyRec>)
+              return network->forward(batch);
+            else
+              return network->recognize(batch);
+          },
+          model));
+      const auto expected = dictionary.encode(sample.text);
+      if (expected.empty())
+        throw j::InvalidArgument("Empty OCR validation label");
+      errors +=
+          edit_distance(expected, dictionary.encode(decoded.front().text));
+      characters += expected.size();
+      exact += decoded.front().text == sample.text;
+    }
+    result.update(Json{{"task", "rec"},
+                       {"character_errors", errors},
+                       {"characters", characters},
+                       {"cer", ratio(errors, characters)},
+                       {"exact_match", ratio(exact, data.entries.size())}});
+  } else {
+    auto model = load_detector(weights, checkpoint, recipe.device);
+    DetectionMetrics metrics;
+    for (const auto& sample : data.entries) {
+      const auto pixels = image(sample);
+      const auto input =
+          o::prepare_ocr_detection(pixels, recipe.height, recipe.width);
+      const auto batch = input.unsqueeze(0).to(recipe.device);
+      const auto shrink = std::visit(
+          [&](auto& network) {
+            if constexpr (std::is_same_v<std::decay_t<decltype(network)>,
+                                         o::PpOcrV6TinyDet>)
+              return network->forward(batch);
+            else
+              return network->detect(batch);
+          },
+          model);
+      metrics.observe(
+          sample.boxes,
+          o::decode_ocr_regions(shrink, static_cast<int>(pixels.size(0)),
+                                static_cast<int>(pixels.size(1))));
+    }
+    result.update(
+        Json{{"task", "det"},
+             {"matched", metrics.matched},
+             {"predicted", metrics.predicted},
+             {"ground_truth", metrics.ground_truth},
+             {"precision", ratio(metrics.matched, metrics.predicted)},
+             {"recall", ratio(metrics.matched, metrics.ground_truth)},
+             {"hmean", ratio(2 * metrics.matched,
+                             metrics.predicted + metrics.ground_truth)}});
+  }
+  return result;
+}
+
+}  // namespace vision_ocr_cli

@@ -48,7 +48,10 @@ endif()
 
 if(JYPPX_LIUDING_BUILD_MODELS_OCR)
     add_library(jyppx_liuding_models_ocr STATIC
-        src/jyppx/liuding/vision/models/ocr/ppocrv6_tiny_rec.cpp)
+        src/jyppx/liuding/vision/models/ocr/ppocrv6_tiny_rec.cpp
+        src/jyppx/liuding/vision/models/ocr/ppocrv6_tiny_det.cpp
+        src/jyppx/liuding/vision/models/ocr/rec_training.cpp
+        src/jyppx/liuding/vision/models/ocr/det_training.cpp)
     add_library(jyppx::liuding::models_ocr ALIAS jyppx_liuding_models_ocr)
     set_target_properties(jyppx_liuding_models_ocr PROPERTIES
         OUTPUT_NAME liuding-forge-models-ocr EXPORT_NAME models_ocr)
@@ -57,6 +60,19 @@ if(JYPPX_LIUDING_BUILD_MODELS_OCR)
         $<INSTALL_INTERFACE:include>)
     target_link_libraries(jyppx_liuding_models_ocr
         PUBLIC jyppx_liuding_core jyppx_liuding_nn PRIVATE jyppx_liuding_foundation)
+    if(JYPPX_LIUDING_OCR_OPENCV)
+        set(OpenCV_STATIC ON)
+        find_package(OpenCV 5.1.0 EXACT CONFIG REQUIRED COMPONENTS core imgproc geometry)
+        foreach(_opencv_target IN ITEMS opencv_core opencv_imgproc opencv_geometry)
+            get_target_property(_opencv_type ${_opencv_target} TYPE)
+            if(NOT _opencv_type STREQUAL "STATIC_LIBRARY")
+                message(FATAL_ERROR "OCR_OPENCV requires static OpenCV targets")
+            endif()
+        endforeach()
+        target_sources(jyppx_liuding_models_ocr PRIVATE
+            src/jyppx/liuding/vision/models/ocr/pipeline.cpp)
+        target_link_libraries(jyppx_liuding_models_ocr PRIVATE ${OpenCV_LIBS})
+    endif()
     list(APPEND JYPPX_ENABLED_TARGETS jyppx_liuding_models_ocr)
     list(APPEND JYPPX_ENABLED_COMPONENTS models_ocr)
     list(APPEND JYPPX_ENABLED_HEADER_DIRS vision/models/ocr)

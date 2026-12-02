@@ -55,6 +55,8 @@ class PpOcrV6TinyDictionary final {
   explicit PpOcrV6TinyDictionary(std::span<const std::byte> dictionary);
   /** @brief Greedy CTC decode of [B,T,6906] probabilities in batch order. */
   std::vector<RecognizedText> decode(const Tensor& probabilities) const;
+  /** @brief Encodes exact UTF-8 tokens using CTC class IDs. */
+  std::vector<std::int64_t> encode(std::string_view text) const;
 
  private:
   std::vector<std::string> tokens_;

@@ -1439,7 +1439,7 @@
     },
     {
       "id": "opencv-box-preparation",
-      "scope": "optional-vision-tasks-box-data-preparation",
+      "scope": "optional-vision-tasks-box-data-preparation-and-ocr-pipeline",
       "version": "5.1.0",
       "source": {
         "type": "source-archive",
