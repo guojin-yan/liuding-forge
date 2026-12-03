@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+- 修复 Mask R-CNN 多图验证与推理中的 box ROIAlign 采样超限。评估对候选框分块采样，保留候选数和顺序。
+
 - Mask R-CNN 支持原生离线转换固定 torchvision COCO_V1 权重，输出 80 类的 Safetensors 权重供现有训练与推理入口加载。
 
 - PP-OCRv6 tiny 识别支持直接加载固定 PaddleOCR 训练权重进行微调、验证和整图推理。新模板采用 6910 类 NRTR、无偏置内存投影和零 padding 嵌入，既有 6909 类配方可续训对应检查点。

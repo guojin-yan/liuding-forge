@@ -33,6 +33,34 @@ Tensor Sample(const Tensor& indices, I maximum) {
       0,
       torch::randperm(indices.size(0), indices.options()).slice(0, 0, maximum));
 }
+Tensor PoolBoxFeatures(const std::vector<Tensor>& features, const Tensor& rois,
+                       bool chunk_evaluation) {
+  const vision_ops::RoiAlignOptions options{.max_rois = 32768};
+  const std::vector<I> strides{4, 8, 16, 32};
+  if (!chunk_evaluation)
+    return vision_ops::multiscale_roi_align(features, rois, strides, options);
+
+  const auto height = options.output_size[0];
+  const auto width = options.output_size[1];
+  const auto channels = features.front().size(1);
+  const auto output_limit = options.max_output_elements / channels / height / width;
+  const auto chunk = output_limit / options.sampling_ratio / options.sampling_ratio;
+  const auto count = rois.size(0);
+  if (count <= chunk)
+    return vision_ops::multiscale_roi_align(features, rois, strides, options);
+
+  if (count > options.max_rois || count > output_limit)
+    throw ResourceExhausted("Mask R-CNN box ROI output bound exceeded");
+  // Evaluation keeps all proposals. Bound each sampling call while keeping
+  // the dense head's input batch and proposal order intact.
+  auto output = torch::empty({count, channels, height, width}, features.front().options());
+  for (I begin = 0; begin < count; begin += chunk) {
+    const auto end = (std::min)(count, begin + chunk);
+    output.slice(0, begin, end).copy_(vision_ops::multiscale_roi_align(
+        features, rois.slice(0, begin, end), strides, options));
+  }
+  return output;
+}
 void Validate(const FasterRcnnOptions& o, const FeatureSpec& spec) {
   if (o.num_classes < 1 || o.num_classes > 10000 || o.fpn_channels < 8 ||
       o.fpn_channels > 2048 || o.representation_size < 8 ||
@@ -404,8 +432,8 @@ FasterRcnnOutput FasterRcnnImpl::forward_with_features(
   }
   features.pop_back();
   if (mask_features) *mask_features = features;
-  auto pooled = vision_ops::multiscale_roi_align(features, rois, {4, 8, 16, 32},
-                                                 {.max_rois = 32768});
+  auto pooled = PoolBoxFeatures(
+      features, rois, mask_features && !is_training() && !torch::GradMode::is_enabled());
   auto representation =
       torch::relu(s.fc7(torch::relu(s.fc6(pooled.flatten(1)))));
   return {torch::cat(logits, 1),

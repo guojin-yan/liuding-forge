@@ -6,6 +6,7 @@
 
 #include <jyppx/liuding/foundation/error.hpp>
 #include <jyppx/liuding/vision/models/rcnn/mask_rcnn.hpp>
+#include <jyppx/liuding/vision/ops/roi.hpp>
 #include <jyppx/liuding/vision/tasks/mask_rcnn.hpp>
 #include <jyppx/liuding/vision/tasks/workflow/binding.hpp>
 
@@ -263,6 +264,44 @@ TEST(VisionMaskRcnn, CompleteLossStateRoundTripAndOriginalTargetIdentity) {
   negative_loss.total.backward();
   EXPECT_TRUE(
       model->named_parameters()["mask_predictor.weight"].grad().defined());
+}
+TEST(VisionMaskRcnn, EvaluatesBatchAboveSingleRoiSamplingBudget) {
+  torch::set_num_threads(1);
+  auto options = Small();
+  options.detector.fpn_channels = 256;
+  options.detector.rpn_pre_nms_eval = 1000;
+  options.detector.rpn_post_nms_eval = 1000;
+  options.detector.rpn_nms_threshold = 1.;
+  r::MaskRcnn model(options);
+  model->eval();
+  torch::NoGradGuard guard;
+  auto parameters = model->named_parameters();
+  parameters["detector.rpn_bbox_pred.weight"].zero_();
+  parameters["detector.rpn_bbox_pred.bias"].zero_();
+
+  const auto output = model->forward(torch::randn({2, 3, 128, 128}));
+  const auto& proposals = output.detector.proposals;
+  ASSERT_EQ(proposals.size(0), 2000);
+  EXPECT_EQ(proposals.slice(0, 0, 1000).select(1, 0).count_nonzero().item<I>(),
+            0);
+  EXPECT_EQ(proposals.slice(0, 1000, 2000).select(1, 0).sum().item<I>(), 1000);
+
+  const std::vector<I> strides{4, 8, 16, 32};
+  EXPECT_THROW(vision_ops::multiscale_roi_align(output.features, proposals,
+                                               strides),
+               ResourceExhausted);
+  auto image0 = vision_ops::multiscale_roi_align(
+      output.features, proposals.slice(0, 0, 1000), strides);
+  auto image1 = vision_ops::multiscale_roi_align(
+      output.features, proposals.slice(0, 1000, 2000), strides);
+  auto detector = std::dynamic_pointer_cast<r::FasterRcnnImpl>(
+      model->named_children()["detector"]);
+  ASSERT_NE(detector, nullptr);
+  const auto expected = detector->forward_box_head(torch::cat({image0, image1}));
+  EXPECT_TRUE(torch::allclose(output.detector.class_logits, expected[0], 2e-4,
+                              2e-5));
+  EXPECT_TRUE(torch::allclose(output.detector.box_deltas, expected[1], 2e-4,
+                              2e-5));
 }
 TEST(VisionMaskRcnn, CatalogRecipeAndDecodeUseFinalRegressedBoxes) {
   torch::set_num_threads(1);
