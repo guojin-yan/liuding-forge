@@ -57,7 +57,9 @@ liuding-forge-vision ocr-eval --manifest pages.json --det-weights det/inference.
 
 ## 训练、续训与评估
 
-识别使用 `PpOcrV6TinyRecTraining` 的 CTC 和 NRTR 两项监督。检测使用 `PpOcrV6TinyDetTraining` 的 DB 主头与三个辅助头。命令行从随机初态训练 FP32 Adam，使用固定尺寸、固定学习率和按 seed/epoch 洗牌。官方数据增强和学习率调度的复现仍需单独验证。
+识别使用 `PpOcrV6TinyRecTraining` 的 CTC 和 NRTR 两项监督。检测使用 `PpOcrV6TinyDetTraining` 的 DB 主头与三个辅助头。命令行支持从随机初态训练 FP32 Adam，使用固定尺寸和按 seed/epoch 洗牌。官方数据增强和完整训练配方仍需单独验证。
+
+检测和识别默认使用固定 `learning_rate`。设定 `"lr_schedule":"paddle_cosine"` 可启用 PaddleOCR v3.7.0 的线性预热与余弦调度。可选 `warmup_epochs` 为不超过 `epochs` 的非负整数，默认 0。使用预热时首步学习率为 0，随后线性增长，预热后的第一步使用基础学习率。余弦周期按完整计划更新数计算，每轮包含最后一个不足批大小的批次。续训按保存的下一次更新编号计算学习率，启用的调度及预热设置参与恢复身份。调度训练报告含 `last_learning_rate`。 [PaddleOCR 固定调度源码](https://github.com/PaddlePaddle/PaddleOCR/blob/b03f46425e8ff4442b268ce449e3eef758146cd4/ppocr/optimizer/learning_rate.py)
 
 可从 [检测配方](../../../recipes/vision/suite/ppocrv6-tiny-det.json) 或 [识别配方](../../../recipes/vision/suite/ppocrv6-tiny-rec.json) 开始。`manifest` 与 `dictionary` 相对配方解析。
 

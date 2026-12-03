@@ -6,6 +6,7 @@
 
 import argparse
 import json
+import math
 import os
 from pathlib import Path
 import subprocess
@@ -63,6 +64,9 @@ def main():
             *(("rec.json", field, value, f"OCR {field} must be a finite nonnegative number")
               for field in ("l2", "ctc_l2", "ctc_hidden_l2")
               for value in (-1e-5, "0", True, None)),
+            ("det.json", "lr_schedule", "cosine", "OCR lr_schedule must be constant or paddle_cosine"),
+            ("det.json", "warmup_epochs", 1, "OCR warmup_epochs requires paddle_cosine"),
+            ("det.json", "warmup_epochs", -1, "OCR recipe requires an unsigned integer: warmup_epochs"),
         ):
             specification = json.loads((root / recipe).read_bytes())
             write("invalid-l2.json", dict(specification, **{field: value}))
@@ -102,6 +106,39 @@ def main():
         assert result.returncode == 0, result.stdout
         metrics = json.loads((root / "validation-report.json").read_bytes())
         assert metrics["task"] == "det" and metrics["samples"] == 2, metrics
+
+        scheduled = dict(json.loads((root / "det.json").read_bytes()),
+                         epochs=3, lr_schedule="paddle_cosine", warmup_epochs=1)
+        write("scheduled.json", scheduled)
+        write("overlong.json", dict(scheduled, warmup_epochs=4))
+        result = run(*training, "--recipe", "overlong.json")
+        assert result.returncode != 0 and "OCR warmup_epochs exceeds epochs" in result.stdout
+        assert not (root / "rejected.checkpoint").exists()
+
+        def scheduled_run(label, steps, resume=None, recipe="scheduled.json"):
+            command = ["ocr-train", "--recipe", recipe, "--steps", str(steps),
+                       "--checkpoint", f"{label}.checkpoint", "--output", f"{label}.json"]
+            if resume:
+                command += ["--resume", f"{resume}.checkpoint"]
+            response = run(*command)
+            assert response.returncode == 0, response.stdout
+            return json.loads((root / f"{label}.json").read_bytes())
+
+        first = scheduled_run("warmup", 1)
+        assert first["next_step"] == 1 and first["last_learning_rate"] == 0, first
+        second = scheduled_run("base", 1, resume="warmup")
+        assert second["next_step"] == 2 and second["last_learning_rate"] == .001, second
+        continuous = scheduled_run("continuous", 3)
+        resumed = scheduled_run("resumed", 2, resume="warmup")
+        assert continuous["completed"] and resumed["completed"], (continuous, resumed)
+        assert continuous["last_loss"] == resumed["last_loss"], (continuous, resumed)
+        assert math.isclose(resumed["last_learning_rate"], .00075, rel_tol=1e-14), resumed
+        assert continuous["last_learning_rate"] == resumed["last_learning_rate"], (continuous, resumed)
+
+        write("changed-schedule.json", dict(scheduled, warmup_epochs=0))
+        result = run(*training, "--recipe", "changed-schedule.json", "--resume", "warmup.checkpoint")
+        assert result.returncode != 0 and "OCR resume requires the same recipe" in result.stdout
+        assert not (root / "rejected.checkpoint").exists()
 
 
 if __name__ == "__main__":

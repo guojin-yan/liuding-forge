@@ -20,6 +20,7 @@
 #include <map>
 #include <memory>
 #include <nlohmann/json.hpp>
+#include <numbers>
 #include <numeric>
 #include <set>
 #include <sstream>
@@ -105,6 +106,8 @@ struct Recipe {
   std::uint64_t epochs;
   std::uint64_t seed;
   double learning_rate;
+  bool paddle_cosine;
+  std::uint64_t warmup_epochs;
   double l2;
   double ctc_l2;
   double ctc_hidden_l2;
@@ -126,6 +129,10 @@ struct Recipe {
     if (l2 != 0) result["l2"] = l2;
     if (ctc_l2 != 0) result["ctc_l2"] = ctc_l2;
     if (ctc_hidden_l2 != 0) result["ctc_hidden_l2"] = ctc_hidden_l2;
+    if (paddle_cosine) {
+      result["lr_schedule"] = "paddle_cosine";
+      result["warmup_epochs"] = warmup_epochs;
+    }
     return result;
   }
 };
@@ -133,15 +140,27 @@ struct Recipe {
 Recipe parse_recipe(const fs::path& path, const Json& json) {
   fields(json, {"schema_version", "task", "manifest", "dictionary", "device",
                 "height", "width", "batch", "epochs", "seed", "learning_rate",
-                "l2", "ctc_l2", "ctc_hidden_l2", "nrtr_mode"});
+                "l2", "ctc_l2", "ctc_hidden_l2", "nrtr_mode", "lr_schedule",
+                "warmup_epochs"});
   const auto task = json.at("task").get<std::string>();
   if (json.at("schema_version") != 1 || (task != "rec" && task != "det"))
     throw j::InvalidArgument("Unsupported OCR recipe version or task");
-  for (const auto* key : {"height", "width", "batch", "epochs", "seed"}) {
+  for (const auto* key : {"height", "width", "batch", "epochs", "seed",
+                          "warmup_epochs"}) {
     if (json.contains(key) && !json.at(key).is_number_unsigned())
       throw j::InvalidArgument(
           std::string("OCR recipe requires an unsigned integer: ") + key);
   }
+  const auto schedule = json.find("lr_schedule");
+  bool paddle_cosine = false;
+  if (schedule != json.end()) {
+    if (*schedule != "constant" && *schedule != "paddle_cosine")
+      throw j::InvalidArgument("OCR lr_schedule must be constant or paddle_cosine");
+    paddle_cosine = *schedule == "paddle_cosine";
+  }
+  const auto warmup_epochs = json.value("warmup_epochs", std::uint64_t{0});
+  if (!paddle_cosine && warmup_epochs != 0)
+    throw j::InvalidArgument("OCR warmup_epochs requires paddle_cosine");
   const bool rec = task == "rec";
   if (!rec && json.contains("dictionary"))
     throw j::InvalidArgument("Detection recipe takes no dictionary");
@@ -175,6 +194,8 @@ Recipe parse_recipe(const fs::path& path, const Json& json) {
                 json.value("epochs", std::uint64_t{1}),
                 json.value("seed", std::uint64_t{42}),
                 json.value("learning_rate", 0.001),
+                paddle_cosine,
+                warmup_epochs,
                 l2_coefficient("l2"),
                 l2_coefficient("ctc_l2"),
                 l2_coefficient("ctc_hidden_l2"),
@@ -188,6 +209,8 @@ Recipe parse_recipe(const fs::path& path, const Json& json) {
   };
   recipe.height = dimension("height", recipe.height);
   recipe.width = dimension("width", recipe.width);
+  if (recipe.warmup_epochs > recipe.epochs)
+    throw j::InvalidArgument("OCR warmup_epochs exceeds epochs");
   if ((!recipe.device.is_cpu() && !recipe.device.is_cuda()) ||
       recipe.batch == 0 || recipe.batch > 64 || recipe.epochs == 0 ||
       recipe.epochs > 10000 || !std::isfinite(recipe.learning_rate) ||
@@ -201,6 +224,17 @@ Recipe parse_recipe(const fs::path& path, const Json& json) {
         "Invalid OCR recipe device, canvas, batch, epochs or learning rate");
   }
   return recipe;
+}
+
+double paddle_cosine_rate(double base, std::uint64_t update,
+                          std::uint64_t warmup, std::uint64_t total) {
+  if (update < warmup)
+    return base * (static_cast<double>(update) / static_cast<double>(warmup));
+  // Paddle starts its inner cosine at the end of warmup with T_max unchanged.
+  const auto angle =
+      std::numbers::pi * static_cast<double>(update - warmup) /
+      static_cast<double>(total);
+  return base * ((1 + std::cos(angle)) / 2);
 }
 
 struct Example {
@@ -719,6 +753,7 @@ Json train(const fs::path& path, const Json& specification,
         "checkpoint");
   const auto batches = (data.entries.size() + recipe.batch - 1) / recipe.batch;
   const auto total = recipe.epochs * batches;
+  const auto warmup = recipe.warmup_epochs * batches;
   const auto identity = recipe.identity();
   const bool gpu = recipe.device.is_cuda();
   j::core::manual_seed(recipe.seed, gpu);
@@ -761,6 +796,7 @@ Json train(const fs::path& path, const Json& specification,
   const auto end = start + std::min(total - start, steps);
   std::vector<std::size_t> indices;
   double last_loss = 0;
+  double last_rate = recipe.learning_rate;
   for (auto step = start; step < end; ++step) {
     const auto epoch = step / batches;
     if (indices.empty() || step % batches == 0)
@@ -811,6 +847,11 @@ Json train(const fs::path& path, const Json& specification,
     if (!std::isfinite(last_loss))
       throw j::InvalidArgument("Nonfinite OCR training loss");
     loss.backward();
+    if (recipe.paddle_cosine) {
+      last_rate = paddle_cosine_rate(recipe.learning_rate, step, warmup, total);
+      for (auto& group : optimizer.param_groups())
+        group.options().set_lr(last_rate);
+    }
     optimizer.step();
   }
   Json metadata{{"recipe", identity},
@@ -822,6 +863,7 @@ Json train(const fs::path& path, const Json& specification,
   metadata["completed"] = end == total;
   metadata["last_loss"] = last_loss;
   metadata["updates"] = end - start;
+  if (recipe.paddle_cosine) metadata["last_learning_rate"] = last_rate;
   return metadata;
 }
 
