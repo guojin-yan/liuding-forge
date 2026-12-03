@@ -75,6 +75,8 @@ Windows/W7900 上用 256 张 COCO-Text 派生页进行 FP32 随机初始化训�
 
 在同一批 256 张训练图上重放固定版本 PaddleOCR 的数据变换。使用官方 DB 监督时，固定拉伸产生约 63.3 万收缩图正像素，仅启用官方随机裁剪和补边时为 36.4～37.1 万。组合颜色、几何与裁剪时有 21～24 张图没有收缩图正像素，加入 CopyPaste 后降至 7～8 张。这是 COCO-Text 页的训练数据重放，官方 ICDAR2015 配方的训练质量仍待评估。
 
+以相同随机初态和批次顺序，在 W7900 用原生检测图、损失和 Adam 读取参考生成的 640×640 批次，比较固定拉伸和完整 PaddleOCR 增强。两组均使用官方 DB 标签，各完成 256 次更新。128 页留出集在第 128 和 256 步的定位与端到端 Hmean 均为零，完整增强组第 256 步在固定和动态画布下均无预测框。该对照采用 COCO-Text 派生数据和原生学习率计划，未使用官方 EMA。
+
 检测和识别默认使用固定 `learning_rate`。设定 `"lr_schedule":"paddle_cosine"` 可启用 PaddleOCR v3.7.0 的线性预热与余弦调度。可选 `warmup_epochs` 为不超过 `epochs` 的非负整数，默认 0。使用预热时首步学习率为 0，随后线性增长，预热后的第一步使用基础学习率。余弦周期按完整计划更新数计算，每轮包含最后一个不足批大小的批次。续训按保存的下一次更新编号计算学习率，启用的调度及预热设置参与恢复身份。调度训练报告含 `last_learning_rate`。 [PaddleOCR 固定调度源码](https://github.com/PaddlePaddle/PaddleOCR/blob/b03f46425e8ff4442b268ce449e3eef758146cd4/ppocr/optimizer/learning_rate.py)
 
 可从 [检测配方](../../../recipes/vision/suite/ppocrv6-tiny-det.json) 或 [识别配方](../../../recipes/vision/suite/ppocrv6-tiny-rec.json) 开始。`manifest` 与 `dictionary` 相对配方解析。
