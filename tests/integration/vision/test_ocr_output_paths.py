@@ -57,13 +57,15 @@ def main():
         training = ["ocr-train", "--checkpoint", "rejected.checkpoint", "--steps", "1"]
         validation = ["ocr-val", "--checkpoint", "valid.checkpoint"]
 
-        for recipe, value, message in (
-            ("det.json", 0, "Detection recipe takes no ctc_l2"),
-            *(("rec.json", value, "OCR ctc_l2 must be a finite nonnegative number")
+        for recipe, field, value, message in (
+            ("det.json", "ctc_l2", 0, "Detection recipe takes no ctc_l2"),
+            ("det.json", "ctc_hidden_l2", 0, "Detection recipe takes no ctc_hidden_l2"),
+            *(("rec.json", field, value, f"OCR {field} must be a finite nonnegative number")
+              for field in ("l2", "ctc_l2", "ctc_hidden_l2")
               for value in (-1e-5, "0", True, None)),
         ):
             specification = json.loads((root / recipe).read_bytes())
-            write("invalid-l2.json", dict(specification, ctc_l2=value))
+            write("invalid-l2.json", dict(specification, **{field: value}))
             result = run(*training, "--recipe", "invalid-l2.json")
             assert result.returncode != 0 and message in result.stdout, result.stdout
             assert not (root / "rejected.checkpoint").exists()

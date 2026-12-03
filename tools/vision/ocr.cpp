@@ -105,7 +105,9 @@ struct Recipe {
   std::uint64_t epochs;
   std::uint64_t seed;
   double learning_rate;
+  double l2;
   double ctc_l2;
+  double ctc_hidden_l2;
   o::PpOcrV6TinyNrtrMode nrtr_mode;
 
   Json identity() const {
@@ -121,7 +123,9 @@ struct Recipe {
                  recognition ? j::sha256_hex(bytes(dictionary)) : ""}};
     if (nrtr_mode == o::PpOcrV6TinyNrtrMode::paddle) result["nrtr_mode"] = "paddle";
     if (nrtr_mode == o::PpOcrV6TinyNrtrMode::paddle_3_7) result["nrtr_mode"] = "paddle_3_7";
+    if (l2 != 0) result["l2"] = l2;
     if (ctc_l2 != 0) result["ctc_l2"] = ctc_l2;
+    if (ctc_hidden_l2 != 0) result["ctc_hidden_l2"] = ctc_hidden_l2;
     return result;
   }
 };
@@ -129,7 +133,7 @@ struct Recipe {
 Recipe parse_recipe(const fs::path& path, const Json& json) {
   fields(json, {"schema_version", "task", "manifest", "dictionary", "device",
                 "height", "width", "batch", "epochs", "seed", "learning_rate",
-                "ctc_l2", "nrtr_mode"});
+                "l2", "ctc_l2", "ctc_hidden_l2", "nrtr_mode"});
   const auto task = json.at("task").get<std::string>();
   if (json.at("schema_version") != 1 || (task != "rec" && task != "det"))
     throw j::InvalidArgument("Unsupported OCR recipe version or task");
@@ -143,15 +147,20 @@ Recipe parse_recipe(const fs::path& path, const Json& json) {
     throw j::InvalidArgument("Detection recipe takes no dictionary");
   if (!rec && json.contains("nrtr_mode"))
     throw j::InvalidArgument("Detection recipe takes no nrtr_mode");
-  double ctc_l2 = 0.0;
-  if (const auto value = json.find("ctc_l2"); value != json.end()) {
-    if (!rec) throw j::InvalidArgument("Detection recipe takes no ctc_l2");
-    if (!value->is_number())
-      throw j::InvalidArgument("OCR ctc_l2 must be a finite nonnegative number");
-    ctc_l2 = value->get<double>();
-    if (!std::isfinite(ctc_l2) || ctc_l2 < 0)
-      throw j::InvalidArgument("OCR ctc_l2 must be a finite nonnegative number");
-  }
+  if (!rec && json.contains("ctc_l2"))
+    throw j::InvalidArgument("Detection recipe takes no ctc_l2");
+  if (!rec && json.contains("ctc_hidden_l2"))
+    throw j::InvalidArgument("Detection recipe takes no ctc_hidden_l2");
+  const auto l2_coefficient = [&](const char* key) {
+    const auto value = json.find(key);
+    if (value == json.end()) return 0.0;
+    if (value->is_number()) {
+      const auto coefficient = value->get<double>();
+      if (std::isfinite(coefficient) && coefficient >= 0) return coefficient;
+    }
+    throw j::InvalidArgument(std::string("OCR ") + key +
+                             " must be a finite nonnegative number");
+  };
   const auto base = fs::absolute(path).parent_path();
   const auto dictionary_path =
       rec ? resolve(base, json.at("dictionary")) : fs::path{};
@@ -166,7 +175,9 @@ Recipe parse_recipe(const fs::path& path, const Json& json) {
                 json.value("epochs", std::uint64_t{1}),
                 json.value("seed", std::uint64_t{42}),
                 json.value("learning_rate", 0.001),
-                ctc_l2,
+                l2_coefficient("l2"),
+                l2_coefficient("ctc_l2"),
+                l2_coefficient("ctc_hidden_l2"),
                 parse_nrtr_mode(json)};
   const auto dimension = [&](const char* key, int default_value) {
     const auto value =
@@ -370,22 +381,37 @@ using Module = std::shared_ptr<torch::nn::Module>;
 
 torch::optim::Adam make_optimizer(const Module& model, const Recipe& recipe) {
   const auto options = torch::optim::AdamOptions(recipe.learning_rate);
-  if (recipe.ctc_l2 == 0) return torch::optim::Adam(model->parameters(), options);
+  if (recipe.l2 == 0 && recipe.ctc_l2 == 0 && recipe.ctc_hidden_l2 == 0)
+    return torch::optim::Adam(model->parameters(), options);
 
-  // The fixed PaddleOCR CTC output projection regularizes weight and bias.
   const auto named = model->named_parameters();
-  std::vector<Tensor> regularized{named["ctc2.weight"], named["ctc2.bias"]};
-  std::vector<Tensor> remaining;
-  remaining.reserve(named.size() - regularized.size());
+  std::vector<Tensor> global;
+  std::vector<Tensor> stem, output_projection, hidden_projection;
+  global.reserve(named.size());
   for (const auto& parameter : named) {
-    if (parameter.key() != "ctc2.weight" && parameter.key() != "ctc2.bias")
-      remaining.push_back(parameter.value());
+    const auto& key = parameter.key();
+    if (recipe.ctc_l2 != 0 && (key == "ctc2.weight" || key == "ctc2.bias"))
+      output_projection.push_back(parameter.value());
+    else if (recipe.ctc_hidden_l2 != 0 && (key == "ctc1.weight" || key == "ctc1.bias"))
+      hidden_projection.push_back(parameter.value());
+    else if (!recipe.recognition && recipe.l2 != 0 && key.starts_with("stem_") &&
+             (key.ends_with(".norm.weight") || key.ends_with(".norm.bias")))
+      stem.push_back(parameter.value());
+    else
+      global.push_back(parameter.value());
   }
-  auto decay = std::make_unique<torch::optim::AdamOptions>(options);
-  decay->weight_decay(recipe.ctc_l2);
   std::vector<torch::optim::OptimizerParamGroup> groups;
-  groups.emplace_back(std::move(remaining));
-  groups.emplace_back(std::move(regularized), std::move(decay));
+  const auto add_group = [&](std::vector<Tensor>& parameters, double l2) {
+    if (parameters.empty()) return;
+    auto group_options = std::make_unique<torch::optim::AdamOptions>(options);
+    group_options->weight_decay(l2);
+    groups.emplace_back(std::move(parameters), std::move(group_options));
+  };
+  // LibTorch fills default-valued group options from the optimizer defaults.
+  add_group(global, recipe.l2);
+  add_group(output_projection, recipe.ctc_l2);
+  add_group(hidden_projection, recipe.ctc_hidden_l2);
+  add_group(stem, 0);
   return torch::optim::Adam(groups, options);
 }
 

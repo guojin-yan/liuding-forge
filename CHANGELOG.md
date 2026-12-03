@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+- PP-OCRv6 tiny 检测和识别配方可设置全局 Adam 耦合 L2，识别的两层 CTC 投影可分别指定系数。
+
 - PP-OCRv6 tiny 识别训练可为 CTC 输出投影的权重和偏置设置 Adam 耦合 L2。非零 `ctc_l2` 系数参与续训身份校验。
 
 - 修复 Mask R-CNN 多图验证与推理中的 box ROIAlign 采样超限。评估对候选框分块采样，保留候选数和顺序。
