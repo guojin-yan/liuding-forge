@@ -169,6 +169,15 @@ TEST(PpOcrTiny, DetectionTraining) {
   EXPECT_GT(maps.shrink.sum().item<float>(), 0);
   EXPECT_EQ(maps.shrink_mask[45][60].item<float>(), 0.F);
   EXPECT_GT(maps.threshold_mask.sum().item<float>(), maps.shrink.sum().item<float>());
+  const std::array<OcrPoint, 4> repeated{{{10, 10}, {20, 10}, {10, 20}, {10, 20}}};
+  const std::array<OcrPoint, 4> collinear{{{10, 10}, {15, 10}, {20, 10}, {10, 20}}};
+  const std::array<OcrPoint, 4> inside{{{11, 11}, {13, 11}, {13, 13}, {11, 13}}};
+  EXPECT_DOUBLE_EQ(ocr_intersection_area(repeated, collinear), 50);
+  EXPECT_DOUBLE_EQ(ocr_intersection_area(collinear, inside), 4);
+  const std::array<TextAnnotation, 1> ignored_triangle{{{repeated, true}}};
+  const auto ignored_maps = make_db_targets(64, 96, ignored_triangle);
+  EXPECT_EQ(ignored_maps.shrink_mask[11][11].item<float>(), 0.F);
+  EXPECT_EQ(ignored_maps.shrink_mask[18][18].item<float>(), 1.F);
   const auto duplicate = [](const Tensor& map) { return torch::stack({map, map}); };
   const DetectionTargets targets{duplicate(maps.shrink), duplicate(maps.shrink_mask),
                                  duplicate(maps.threshold), duplicate(maps.threshold_mask)};

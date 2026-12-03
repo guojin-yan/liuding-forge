@@ -79,6 +79,8 @@ Windows/W7900 上用 256 张 COCO-Text 派生页进行 FP32 随机初始化训�
 
 以相同随机初态和批次顺序，在 W7900 用原生检测图、损失和 Adam 读取参考生成的 640×640 批次，比较固定拉伸和完整 PaddleOCR 增强。两组均使用官方 DB 标签，各完成 256 次更新。128 页留出集在第 128 和 256 步的定位与端到端 Hmean 均为零，完整增强组第 256 步在固定和动态画布下均无预测框。该对照采用 COCO-Text 派生数据和原生学习率计划，未使用官方 EMA。
 
+使用 ICDAR2015 Challenge 4 的 1,000 张训练图和 500 张测试图，Windows/W7900 的公开检测训练从随机初态运行三轮，共 750 步。配方使用固定 640×640 画布、B4、两轮预热、Adam 耦合 L2 和阈值式 EMA，第 500 步恢复后完成剩余更新。最终 EMA 检查点在 500 张测试图的固定和动态画布下均输出零框。固定部署权重的原生定位 Hmean 分别为 29.79% 和 38.28%。在同一测试集、部署权重和长边 960 上限下，用 PaddleOCR v3.7.0 的检测评估器统一计分，C++ 与 Paddle 的定位 Hmean 分别为 38.28% 和 37.87%。按同一输出顺序匹配和原样转写规则，整页严格转写 Hmean 分别为 17.28% 和 17.34%。官方增强训练和收敛仍待验证。
+
 检测和识别默认使用固定 `learning_rate`。设定 `"lr_schedule":"paddle_cosine"` 可启用 PaddleOCR v3.7.0 的线性预热与余弦调度。可选 `warmup_epochs` 为不超过 `epochs` 的非负整数，默认 0。使用预热时首步学习率为 0，随后线性增长，预热后的第一步使用基础学习率。余弦周期按完整计划更新数计算，每轮包含最后一个不足批大小的批次。续训按保存的下一次更新编号计算学习率，启用的调度及预热设置参与恢复身份。调度训练报告含 `last_learning_rate`。 [PaddleOCR 固定调度源码](https://github.com/PaddlePaddle/PaddleOCR/blob/b03f46425e8ff4442b268ce449e3eef758146cd4/ppocr/optimizer/learning_rate.py)
 
 可从 [检测配方](../../../recipes/vision/suite/ppocrv6-tiny-det.json) 或 [识别配方](../../../recipes/vision/suite/ppocrv6-tiny-rec.json) 开始。`manifest` 与 `dictionary` 相对配方解析。
@@ -95,7 +97,7 @@ Windows/W7900 上用 256 张 COCO-Text 派生页进行 FP32 随机初始化训�
 
 识别清单使用 `[{"image":"line.png","text":"OCR 文本"}]`。行标签支持固定字典内的字符，最多 25 个，且须能在 40 个 CTC 时间步内对齐。检测配方设 `task` 为 `det`，省略 `dictionary`，画布宽高为 64 到 4000 内的 32 倍数。检测清单使用 `[{"image":"page.png","boxes":[{"quad":[[12,8],[90,8],[90,28],[12,28]],"ignore":false}]}]`，四边形沿边界顺序排列，坐标属于解码后的原图。两种清单的图片路径均相对清单解析。
 
-`.txt` 清单也可使用 PaddleOCR 常用格式。每行是图像路径、制表符及文字标签，检测标签改为由 `points` 和 `transcription` 组成的 JSON 数组。`transcription` 为 `###` 的区域参与忽略掩码，`points` 须为有序凸四边形。
+`.txt` 清单也可使用 PaddleOCR 常用格式。每行是图像路径、制表符及文字标签，检测标签改为由 `points` 和 `transcription` 组成的 JSON 数组。`transcription` 为 `###` 的区域参与忽略掩码。忽略标注可用一个重复顶点或边上的共线点表示有序三角形，其面积与边界用于训练掩码和评估。
 
 ```powershell
 liuding-forge-vision ocr-train --recipe train.json --init-weights PP-OCRv6_tiny_rec_pretrained.pdparams --checkpoint pause.checkpoint --steps 20

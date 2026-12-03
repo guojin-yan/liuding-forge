@@ -318,6 +318,19 @@ double ocr_intersection_area(const std::array<OcrPoint, 4>& a,
         throw InvalidArgument("Nonfinite OCR quadrilateral");
       points.emplace_back(p.x, p.y);
     }
+    if (cv::isContourConvex(points)) return points;
+    // Removing a vertex on its neighbors' segment preserves the region exactly.
+    for (std::size_t i = 0; i < points.size(); ++i) {
+      const auto a = points[(i + 3) % 4];
+      const auto b = points[i];
+      const auto c = points[(i + 1) % 4];
+      const cv::Point2d ab = cv::Point2d(b) - cv::Point2d(a);
+      const cv::Point2d cb = cv::Point2d(b) - cv::Point2d(c);
+      if (ab.cross(cb) == 0 && ab.dot(cb) <= 0) {
+        points.erase(points.begin() + i);
+        break;
+      }
+    }
     return points;
   };
   const auto lhs = polygon(a);

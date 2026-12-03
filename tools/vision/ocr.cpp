@@ -264,11 +264,20 @@ struct Example {
   std::vector<std::string> transcriptions;
 };
 
-double area(const std::array<o::OcrPoint, 4>& quad) {
+double area(const std::array<o::OcrPoint, 4>& quad,
+            bool require_four_corners = false) {
   double twice_area = 0;
   for (std::size_t i = 0; i < quad.size(); ++i) {
     const auto& a = quad[i];
     const auto& b = quad[(i + 1) % quad.size()];
+    if (require_four_corners) {
+      const auto& c = quad[(i + 2) % quad.size()];
+      const double ab_x = static_cast<double>(b.x) - a.x;
+      const double ab_y = static_cast<double>(b.y) - a.y;
+      const double bc_x = static_cast<double>(c.x) - b.x;
+      const double bc_y = static_cast<double>(c.y) - b.y;
+      if (ab_x * bc_y == ab_y * bc_x) return 0;
+    }
     twice_area +=
         static_cast<double>(a.x) * b.y - static_cast<double>(b.x) * a.y;
   }
@@ -360,7 +369,7 @@ Dataset load_dataset(const fs::path& path, ManifestKind kind,
             throw j::InvalidArgument("Invalid OCR annotation coordinate");
           annotation.vertices[i] = {x, y};
         }
-        const auto polygon_area = area(annotation.vertices);
+        const auto polygon_area = area(annotation.vertices, !annotation.ignore);
         if (polygon_area == 0 ||
             o::ocr_intersection_area(annotation.vertices,
                                      annotation.vertices) == 0)

@@ -39,7 +39,8 @@ def main():
         os.link(root / "0.png", root / "image-alias.png")
         write("detection.json", [
             {"image": f"{index}.png",
-             "boxes": [{"quad": [[8, 12], [50, 12], [50, 33], [8, 33]]}]}
+             "boxes": [{"quad": [[8, 12], [50, 12], [50, 33], [8, 33]]},
+                       {"quad": [[9, 1], [14, 1], [10, 9], [10, 9]], "ignore": True}]}
             for index in range(2)
         ])
         write("recognition.json", [{"image": "0.png", "text": "OCR"}])
