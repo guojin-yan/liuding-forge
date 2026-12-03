@@ -140,9 +140,12 @@ void Segmentation(const Json& value, VisionObject& object,
     std::vector<ImagePoint> points;
     points.reserve(ring.size() / 2U);
     for (std::size_t i = 0; i < ring.size(); i += 2U) {
+      CheckStop(state.stop);
       ImagePoint point{Number(ring[i]), Number(ring[i + 1U])};
       Point(point, image);
-      points.push_back(point);
+      // COCO contains zero-length edges between identical consecutive points.
+      if (points.empty() || points.back().x != point.x || points.back().y != point.y)
+        points.push_back(point);
     }
     ValidatePolygon(points, state);
     object.polygons.push_back(std::move(points));

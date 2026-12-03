@@ -9,6 +9,7 @@
 #include <jyppx/liuding/data_image/annotations.hpp>
 #include <jyppx/liuding/data_image/panoptic.hpp>
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <filesystem>
@@ -69,6 +70,35 @@ TEST(ImageAnnotationTest, CocoPreservesSparseIdsCategoriesCrowdAndEmptyImages) {
   EXPECT_EQ(
       index.source_sha256,
       parse_annotations(kCoco, AnnotationFormat::coco_instances).source_sha256);
+}
+
+TEST(ImageAnnotationTest, CocoDropsOnlyConsecutiveIdenticalPolygonVertices) {
+  constexpr auto ring = "10,5,30,5,30,20,10,20";
+  constexpr auto redundant = "10,5,10,5,30,5,30,20,30,20,10,20,10,5,10,5";
+  const auto input = Replace(kCoco, ring, redundant);
+  const auto result = parse_annotations(input, AnnotationFormat::coco_instances);
+  const auto& object = result.images[0].objects[0];
+  ASSERT_EQ(object.polygons.size(), 1U);
+  const auto& points = object.polygons[0];
+  ASSERT_EQ(points.size(), 5U);
+  const std::array<ImagePoint, 5> expected{{{10, 5}, {30, 5}, {30, 20},
+                                            {10, 20}, {10, 5}}};
+  for (std::size_t i = 0; i < expected.size(); ++i) {
+    EXPECT_EQ(points[i].x, expected[i].x);
+    EXPECT_EQ(points[i].y, expected[i].y);
+  }
+
+  AnnotationReadOptions limited;
+  limited.limits.max_points = 7;
+  EXPECT_THROW(parse_annotations(input, AnnotationFormat::coco_instances, limited),
+               jyppx::liuding::ResourceExhausted);
+  for (const auto* invalid : {"10,5,10,5,30,5,30,5",
+                              "10,5,10,5,30,20,10,20,30,5",
+                              "10,5,10,5,30,5,10,5,10,20",
+                              "10,5,10,5,30,5,130,20,130,20,10,20"})
+    EXPECT_THROW(parse_annotations(Replace(kCoco, ring, invalid),
+                                   AnnotationFormat::coco_instances),
+                 jyppx::liuding::SerializationError);
 }
 
 TEST(ImageAnnotationTest, CocoRejectsDuplicateAndDanglingIdentities) {
