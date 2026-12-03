@@ -92,6 +92,8 @@ liuding-forge-vision ocr-val --recipe validation.json --weights PP-OCRv6_tiny_re
 
 分段训练在命令成功结束时原子发布 checkpoint。续训要求配方、标注、图像内容和设备身份一致，恢复模型及缓冲区、Adam、进程 RNG 和更新游标。训练内核受后端确定性约束。验证使用单独清单，可用 `--weights inference.pdiparams` 评估对应任务的固定官方部署权重。识别验证也接受固定 `.pdparams` 训练权重，以评估模式运行 CTC 并核验完整文件身份。识别输出字典字符的 CER 与整行精确匹配率，检测按四边形 IoU 大于 0.5 作一次匹配并报告 precision、recall、Hmean。忽略区域覆盖超过预测框面积一半时剔除该预测。该评估口径需与具体数据集的官方评估器分别报告。
 
+评估识别微调时，在同一份独立留出清单上分别使用初始化权重和训练检查点运行 `ocr-val`。与 PaddleOCR 训练图对照时，固定预处理张量、两类目标标签、批次顺序（包括尾批）、Adam 正则分组和每步学习率。使用各框架自己的 dropout 随机数时，记录设备和随机种子。比较精确转写时保留空格，并注明 PaddleOCR 的 `RecMetric` 默认忽略空格。 [PaddleOCR 固定评估器](https://github.com/PaddlePaddle/PaddleOCR/blob/b03f46425e8ff4442b268ce449e3eef758146cd4/ppocr/metrics/rec_metric.py)
+
 使用 `--output` 写入训练或验证报告时，报告路径须与配方、清单、图像、识别字典和使用的模型文件各自独立。命令也会拒绝通过硬链接指向这些输入。
 
 ## 复现差分测试
