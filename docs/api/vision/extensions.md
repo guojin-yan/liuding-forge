@@ -61,6 +61,8 @@ liuding-forge-vision predict --recipe mask-rcnn.json --weights mask-rcnn-coco80.
 
 该模型独立绑定 `native-resnet50-fpn-mask-rcnn/v1` 身份，继续使用原生 Faster R-CNN 骨干、RPN、采样、损失和图像变换。与 torchvision 默认配方比较时须固定输入几何和类别顺序，训练轨迹、完整 COCO AP 和资源表现需单独验证。续训须保留相同模型/类别、完整优化器、RNG、数据和配方身份。ONNX/bundle 导出当前明确拒绝。
 
+配方默认要求确定性算法。原生 GPU ROIAlign 反向会拒绝此模式。在使用该算子的 GPU 构建上训练 Mask R-CNN 时，可显式设置 `"deterministic": false`，并在暂停和恢复时使用同一配方。检查点可恢复训练状态，独立运行的逐位训练轨迹仍未通过验证。ROCm 实训对照应记录 MIOpen 查找库的起始状态，同一卷积几何选用不同 solver 时可产生浮点差异。
+
 [扩展配方目录](../../../recipes/vision/extensions/)提供 schema2 起点，数据仍只进入 `VisionSample`、`ImageDataset` 和 `ImageBatch`。旧 schema1 及原五任务枚举保留；新增字段不能降级到 schema1。`template` 可生成指定模型与任务的起点。
 
 ```powershell
