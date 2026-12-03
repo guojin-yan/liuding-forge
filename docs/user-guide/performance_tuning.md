@@ -24,7 +24,7 @@ options.gradient_clip_norm = 1.0;
 
 ## 多尺度 CUDA 训练的显存
 
-多尺度训练会在不同批次请求不同大小的显存块。如果分配器保留的显存（reserved）长期高于活跃张量占用的显存（allocated），可在支持可扩展段的 Linux CUDA 原生分配器上，用同一配方运行以下对照。
+多尺度训练会在不同批次请求不同大小的显存块。如果分配器保留的显存（reserved）长期高于活跃张量占用的显存（allocated），可在支持可扩展段的 CUDA 原生分配器上，用同一配方运行以下对照。
 
 ```bash
 liuding-forge-vision train --recipe recipe.json --output run-default
@@ -32,6 +32,15 @@ PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True liuding-forge-vision train --re
 ```
 
 示例假定环境中没有其他分配器配置。第二条命令仅为该进程启用可扩展段，后续较大的分配请求可以复用并扩展已有的段。固定初始权重、输入尺寸序列和 batch，分别记录进程显存峰值、训练吞吐和最终验证指标。官方 Python 使用同一原生分配器时也可以启用此选项，做语言间对照时应记录两侧配置。
+
+在 Windows PowerShell 中，可用子进程为一次训练设置同一选项：
+
+```powershell
+liuding-forge-vision train --recipe recipe.json --output run-default
+cmd.exe /d /c "set PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True&& liuding-forge-vision train --recipe recipe.json --output run-expandable"
+```
+
+在 Windows RTX 3060 Laptop 6 GiB、LibTorch 2.14.1+cu126 的 RT-DETR R18 多尺度 FP32、batch 4 短训中，两次开启可扩展段均降低了 WDDM 进程专用显存峰值。热段吞吐没有稳定提升。为自己的配方选择此项时，请同时测量进程显存、主存和最终验证集精度。
 
 ## 选择测量入口
 
