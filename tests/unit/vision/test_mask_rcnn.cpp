@@ -146,6 +146,37 @@ TEST(VisionMaskRcnn, CudaOfficialMaskHeadProjectionAdjointsAndSgd) {
   if (!torch::cuda::is_available()) GTEST_SKIP() << "No CUDA-compatible GPU";
   FixedReference(Device(torch::kCUDA, 0));
 }
+TEST(VisionMaskRcnn, BooleanMaskRestorationMatchesFloatSampling) {
+  namespace im = data::image;
+  const im::GeometryTrace source({13, 9});
+  const auto traces = {
+      source,
+      source.resized({6, 4}).padded(3, 2, 1, 0),
+      source.cropped(2, 1, {8, 7}).flipped_horizontal().flipped_vertical(),
+      source.resized({1, 1})};
+  for (const auto& trace : traces) {
+    const auto extent = trace.output_extent();
+    const auto region = trace.output_region().value();
+    for (const I count : {3, 4, 9}) {
+      SCOPED_TRACE(count);
+      t::ImageResult input;
+      input.task = t::TaskKind::instance_segment;
+      input.extent = extent;
+      input.boxes = torch::tensor(
+          {{float(region.x_min), float(region.y_min),
+            float(region.x_max), float(region.y_max)}}).repeat({count, 1});
+      input.masks =
+          torch::arange(count * extent.height * extent.width)
+              .reshape({count, extent.height, extent.width}) % 7 < 3;
+      const auto actual = t::restore_result(input, trace);
+      input.masks = input.masks.to(torch::kFloat32);
+      const auto reference = t::restore_result(input, trace);
+      ASSERT_EQ(actual.masks.sizes(), (at::IntArrayRef{count, 9, 13}));
+      EXPECT_TRUE(torch::equal(actual.masks, reference.masks));
+      EXPECT_TRUE(torch::equal(actual.boxes, reference.boxes));
+    }
+  }
+}
 TEST(VisionMaskRcnn, RejectsMalformedIdentitiesMasksAndResourceOverflow) {
   auto masks = Masks(), rois = Rois();
   auto ids = torch::tensor({2, 0, 1, 0}, torch::kInt64);

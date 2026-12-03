@@ -9,6 +9,7 @@
 #include <jyppx/liuding/vision/ops/rotated.hpp>
 #include <jyppx/liuding/vision/tasks/results.hpp>
 
+#include <ATen/Parallel.h>
 #include <torch/nn/functional/upsampling.h>
 #include <torch/nn/functional/vision.h>
 
@@ -22,6 +23,38 @@
 namespace jyppx::liuding::vision::tasks {
 namespace {
 using I = std::int64_t;
+constexpr I kMaxMaskIdentityPixels = I{1} << 22;
+
+Tensor RestoreBooleanMasks(
+    const Tensor& masks, const Tensor& grid, I height, I width,
+    const torch::nn::functional::GridSampleFuncOptions& sampling) {
+  const I source_h = masks.size(1), source_w = masks.size(2);
+  const I source_pixels = source_h * source_w;
+  const I destination_pixels = height * width;
+  // Sample pixel identities once with the original nearest-neighbor rule.
+  // Zero identifies padding, and the canvas bound keeps identities exact in FP32.
+  auto identities = torch::arange(1, source_pixels + 1, torch::kFloat32)
+                        .view({1, 1, source_h, source_w});
+  auto mapping = torch::nn::functional::grid_sample(identities, grid, sampling)
+                     .to(torch::kInt32)
+                     .contiguous();
+  const auto* indices = mapping.data_ptr<std::int32_t>();
+  const auto* source = masks.data_ptr<bool>();
+  auto output = torch::empty({masks.size(0), height, width}, masks.options());
+  auto* destination = output.data_ptr<bool>();
+  at::parallel_for(0, masks.size(0), 1, [&](I first, I last) {
+    for (I row = first; row < last; ++row) {
+      const auto* mask = source + row * source_pixels;
+      auto* restored = destination + row * destination_pixels;
+      for (I pixel = 0; pixel < destination_pixels; ++pixel) {
+        const auto index = indices[pixel];
+        restored[pixel] = index != 0 && mask[index - 1];
+      }
+    }
+  });
+  return output;
+}
+
 void Validate(const ResultOptions& o) {
   for (auto v : {o.confidence, o.nms_iou, o.mask_threshold})
     if (!std::isfinite(v) || v < 0 || v > 1)
@@ -430,15 +463,20 @@ ImageResult restore_result(const ImageResult& input,
     auto grid = torch::stack({xx * (2. / input.extent.width) - 1,
                               yy * (2. / input.extent.height) - 1},
                              2)
-                    .unsqueeze(0)
-                    .expand({n, h, w, 2});
-    if (n)
+                    .unsqueeze(0);
+    const auto sampling = torch::nn::functional::GridSampleFuncOptions()
+                              .mode(torch::kNearest)
+                              .padding_mode(torch::kZeros)
+                              .align_corners(false);
+    const auto& masks = r.masks;
+    if (n >= 4 && masks.device().is_cpu() && masks.scalar_type() == torch::kBool &&
+        masks.dim() == 3 && masks.is_contiguous() && masks.size(1) > 0 &&
+        masks.size(2) > 0 && masks.size(1) <= kMaxMaskIdentityPixels / masks.size(2))
+      r.masks = RestoreBooleanMasks(masks, grid, h, w, sampling);
+    else if (n)
       r.masks = torch::nn::functional::grid_sample(
-                    r.masks.to(torch::kFloat32).unsqueeze(1), grid,
-                    torch::nn::functional::GridSampleFuncOptions()
-                        .mode(torch::kNearest)
-                        .padding_mode(torch::kZeros)
-                        .align_corners(false))
+                    masks.to(torch::kFloat32).unsqueeze(1),
+                    grid.expand({n, h, w, 2}), sampling)
                     .squeeze(1) > .5;
     else
       r.masks = torch::empty({0, h, w}, torch::kBool);
