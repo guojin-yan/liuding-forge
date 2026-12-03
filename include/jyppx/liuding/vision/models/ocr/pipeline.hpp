@@ -50,6 +50,8 @@ Tensor prepare_ocr_line(const Tensor& rgb_line, int canvas_width = 320,
 /** @brief Resizes a CPU RGB uint8 image to the requested DB canvas and normalizes BGR CHW. */
 Tensor prepare_ocr_detection(const Tensor& rgb_image, int height, int width);
 
+enum class OcrOutputGranularity { line, word };
+
 struct OcrOptions {
   int detection_long_side = 960;
   double pixel_threshold = 0.2;
@@ -58,6 +60,7 @@ struct OcrOptions {
   std::size_t max_candidates = 3000;
   std::size_t recognition_batch_size = 8;
   double minimum_recognition_score = 0.0;
+  OcrOutputGranularity granularity = OcrOutputGranularity::line;
 };
 
 /** @brief Runs DB postprocessing in the original image coordinate system. */
@@ -88,7 +91,7 @@ class PpOcrV6TinyPipeline final {
                      const Device& device = Device(torch::kCPU),
                      const OcrOptions& options = {});
 
-  /** @brief Returns lines in top-to-bottom and left-to-right reading order. */
+  /** @brief Returns text in reading order, optionally split at recognized word boundaries. */
   std::vector<OcrLine> recognize(const Tensor& rgb_image);
 
  private:

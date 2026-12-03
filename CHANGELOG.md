@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+- PP-OCRv6 tiny 整页推理和评估可显式选择词级输出，在 CTC 识别到可靠空格时估计词框。默认保持行级输出。
+
 - PP-OCRv6 tiny 检测和识别训练配方可启用 PaddleOCR 线性预热和余弦学习率调度，暂停恢复沿用原更新位置。
 
 - PP-OCRv6 tiny 检测和识别配方可设置全局 Adam 耦合 L2，识别的两层 CTC 投影可分别指定系数。

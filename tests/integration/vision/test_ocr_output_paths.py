@@ -55,6 +55,12 @@ def main():
         (root / "init.pdparams").write_bytes(b"training weight input")
         os.link(root / "init.pdparams", root / "init-alias.pdparams")
         inputs = {path: path.read_bytes() for path in root.iterdir()}
+        for command, source in (("ocr", "--source"), ("ocr-eval", "--manifest")):
+            response = run(command, source, "0.png", "--dictionary", "dict.txt",
+                           "--det-weights", "init.pdparams", "--rec-weights", "init.pdparams",
+                           "--granularity", "character", "--output", "granularity.json")
+            assert response.returncode != 0 and "OCR granularity must be line or word" in response.stdout
+            assert not (root / "granularity.json").exists()
         training = ["ocr-train", "--checkpoint", "rejected.checkpoint", "--steps", "1"]
         validation = ["ocr-val", "--checkpoint", "valid.checkpoint"]
 

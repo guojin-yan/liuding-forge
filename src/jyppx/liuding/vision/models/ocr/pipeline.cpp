@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <iterator>
 #include <map>
 #include <tuple>
 #include <type_traits>
@@ -30,7 +31,9 @@ OcrOptions verify_options(const OcrOptions& options) {
       !probability(options.minimum_recognition_score) ||
       !(options.unclip_ratio > 0 && options.unclip_ratio <= 10) ||
       options.max_candidates == 0 || options.max_candidates > 3000 ||
-      options.recognition_batch_size == 0 || options.recognition_batch_size > 64) {
+      options.recognition_batch_size == 0 || options.recognition_batch_size > 64 ||
+      (options.granularity != OcrOutputGranularity::line &&
+       options.granularity != OcrOutputGranularity::word)) {
     throw InvalidArgument("Invalid PP-OCRv6 pipeline options");
   }
   return options;
@@ -151,7 +154,7 @@ std::vector<TextRegion> regions(const Tensor& shrink_map, const cv::Size& origin
   return output;
 }
 
-cv::Mat crop_line(const cv::Mat& bgr, const TextRegion& region) {
+cv::Mat crop_line(const cv::Mat& bgr, const TextRegion& region, bool* rotated = nullptr) {
   Quad points;
   for (std::size_t i = 0; i < points.size(); ++i) {
     points[i] = {region.vertices[i].x, region.vertices[i].y};
@@ -170,19 +173,100 @@ cv::Mat crop_line(const cv::Mat& bgr, const TextRegion& region) {
   cv::Mat crop;
   cv::warpPerspective(bgr, crop, cv::getPerspectiveTransform(points.data(), dest.data()),
                       {width, height}, cv::INTER_CUBIC, cv::BORDER_REPLICATE);
-  if (h >= 1.5F * w) cv::rotate(crop, crop, cv::ROTATE_90_COUNTERCLOCKWISE);
+  const bool rotate = h >= 1.5F * w;
+  if (rotated) *rotated = rotate;
+  if (rotate) cv::rotate(crop, crop, cv::ROTATE_90_COUNTERCLOCKWISE);
   return crop;
 }
 
+int resized_line_width(const cv::Mat& crop, int height) {
+  return static_cast<int>(std::ceil(static_cast<double>(height) * crop.cols / crop.rows));
+}
+
 Tensor prepare_line(const cv::Mat& crop, int height, int width) {
-  const auto actual = std::min(width, static_cast<int>(
-      std::ceil(static_cast<double>(height) * crop.cols / crop.rows)));
+  const auto actual = std::min(width, resized_line_width(crop, height));
   cv::Mat resized;
   cv::resize(crop, resized, {actual, height});
   resized.convertTo(resized, CV_32FC3, 1.0 / 127.5, -1.0);
   auto canvas = torch::zeros({3, height, width}, torch::kFloat32);
   canvas.narrow(2, 0, actual).copy_(float_chw(resized));
   return canvas;
+}
+
+struct PreparedLine {
+  std::size_t index;
+  Tensor input;
+  cv::Size crop;
+  int resized_width;
+};
+
+std::vector<OcrLine> split_words(const OcrLine& line, const PreparedLine& prepared,
+                                 const Tensor& probabilities, std::int64_t space_token,
+                                 const cv::Size& page, double minimum_recognition_score) {
+  constexpr std::size_t kMaxWords = 16;
+  constexpr double kMinimumSpaceConfidence = 0.5;
+  auto [scores, indices] = probabilities.max(1);
+  const auto host_scores = scores.to(torch::kCPU, torch::kFloat64).contiguous();
+  const auto host_indices = indices.cpu().contiguous();
+  const auto score = host_scores.accessor<double, 1>();
+  const auto token = host_indices.accessor<std::int64_t, 1>();
+  const auto& text = line.recognition.text;
+  const float width = static_cast<float>(prepared.crop.width);
+  const float height = static_cast<float>(prepared.crop.height);
+  const Quad crop{{{0, 0}, {width, 0}, {width, height}, {0, height}}};
+  Quad source;
+  for (std::size_t i = 0; i < source.size(); ++i)
+    source[i] = {line.region.vertices[i].x, line.region.vertices[i].y};
+  const auto inverse = cv::getPerspectiveTransform(crop.data(), source.data());
+  std::vector<OcrLine> words;
+  float start = 0;
+  std::size_t start_char = 0;
+  double confidence = 0;
+  std::int64_t count = 0;
+  std::int64_t previous = 0;
+  for (std::int64_t step = 0; step <= probabilities.size(0); ++step) {
+    const bool last = step == probabilities.size(0);
+    if (!last) {
+      const auto id = token[step];
+      const bool retain = id != 0 && id != previous;
+      previous = id;
+      if (!retain) continue;
+      if (id != space_token) {
+        confidence += score[step];
+        ++count;
+        continue;
+      }
+      if (score[step] < kMinimumSpaceConfidence) return {};
+    }
+    if (count == 0 || words.size() == kMaxWords) return {};
+    // The CTC horizontal stride is eight pixels on the unpadded resized line.
+    const float end = last ? width : static_cast<float>(
+        (8.0 * static_cast<double>(step) + 4.0) / prepared.resized_width) * width;
+    if (end - start < 2 || (!last && width - end < 2)) return {};
+    const auto end_char = last ? text.size() : text.find(' ', start_char);
+    if (end_char == std::string::npos || end_char == start_char) return {};
+    const double word_confidence = confidence / static_cast<double>(count);
+    if (word_confidence < minimum_recognition_score) return {};
+    const std::vector<cv::Point2f> interval{{start, 0}, {end, 0}, {end, height}, {start, height}};
+    std::vector<cv::Point2f> projected;
+    cv::perspectiveTransform(interval, projected, inverse);
+    for (auto& point : projected) {
+      if (!std::isfinite(point.x) || !std::isfinite(point.y)) return {};
+      point.x = std::clamp(point.x, 0.F, static_cast<float>(page.width - 1));
+      point.y = std::clamp(point.y, 0.F, static_cast<float>(page.height - 1));
+    }
+    if (!cv::isContourConvex(projected) || std::abs(cv::contourArea(projected)) < 1) return {};
+    OcrLine word{line.region, {text.substr(start_char, end_char - start_char), word_confidence}};
+    for (std::size_t i = 0; i < word.region.vertices.size(); ++i)
+      word.region.vertices[i] = {projected[i].x, projected[i].y};
+    words.push_back(std::move(word));
+    start = end;
+    start_char = end_char + 1;
+    confidence = 0;
+    count = 0;
+  }
+  if (words.size() < 2) return {};
+  return words;
 }
 
 }  // namespace
@@ -348,26 +432,30 @@ std::vector<OcrLine> PpOcrV6TinyPipeline::recognize(const Tensor& rgb_image) {
       return model->detect(input).narrow(1, 0, 1);
   }, detector_);
   const auto detected = regions(shrink, bgr.size(), options_);
+  const auto word_mode = options_.granularity == OcrOutputGranularity::word;
+  const auto space_token = word_mode ? dictionary_.encode(" ").front() : 0;
   std::vector<OcrLine> output;
   std::vector<bool> recognized;
+  std::map<std::size_t, std::vector<OcrLine>> words;
   // Bound the prepared images in each window while keeping same-width rows batched.
   for (std::size_t first = 0; first < detected.size(); first += options_.recognition_batch_size) {
     const auto count = std::min(options_.recognition_batch_size, detected.size() - first);
     output.resize(first + count);
     recognized.resize(first + count, false);
-    std::map<std::int64_t, std::vector<std::pair<std::size_t, Tensor>>> batches;
+    std::map<int, std::vector<PreparedLine>> batches;
     for (std::size_t i = first; i < first + count; ++i) {
-      const auto crop = crop_line(bgr, detected[i]);
+      bool rotated = false;
+      const auto crop = crop_line(bgr, detected[i], &rotated);
       if (crop.empty()) continue;
-      const auto width = std::clamp(static_cast<int>(std::ceil(
-          static_cast<double>(kTextHeight) * crop.cols / crop.rows)), 320, kMaxTextWidth);
-      auto prepared = prepare_line(crop, kTextHeight, width);
-      batches[prepared.size(2)].emplace_back(i, std::move(prepared));
+      const auto actual = resized_line_width(crop, kTextHeight);
+      const auto width = std::clamp(actual, 320, kMaxTextWidth);
+      batches[width].push_back({i, prepare_line(crop, kTextHeight, width), crop.size(),
+                                rotated ? 0 : std::min(actual, width)});
     }
     for (const auto& [width, items] : batches) {
       std::vector<Tensor> rows;
       rows.reserve(items.size());
-      for (const auto& item : items) rows.push_back(item.second);
+      for (const auto& item : items) rows.push_back(item.input);
       const auto batch = torch::stack(rows).to(device_);
       const auto probabilities = std::visit([&](auto& model) {
         if constexpr (std::is_same_v<std::decay_t<decltype(model)>, PpOcrV6TinyRec>)
@@ -377,12 +465,31 @@ std::vector<OcrLine> PpOcrV6TinyPipeline::recognize(const Tensor& rgb_image) {
       }, recognizer_);
       auto decoded = dictionary_.decode(probabilities);
       for (std::size_t j = 0; j < items.size(); ++j) {
-        const auto index = items[j].first;
+        const auto index = items[j].index;
         if (decoded[j].confidence < options_.minimum_recognition_score) continue;
         output[index] = {detected[index], std::move(decoded[j])};
         recognized[index] = true;
+        const auto& text = output[index].recognition.text;
+        if (word_mode && items[j].resized_width != 0 && text.find(' ') != std::string::npos &&
+            text.front() != ' ' && text.back() != ' ' && text.find("  ") == std::string::npos) {
+          auto pieces = split_words(output[index], items[j], probabilities.select(0, j), space_token,
+                                    bgr.size(), options_.minimum_recognition_score);
+          if (!pieces.empty()) words.emplace(index, std::move(pieces));
+        }
       }
     }
+  }
+  if (!words.empty()) {
+    std::vector<OcrLine> expanded;
+    expanded.reserve(output.size());
+    for (std::size_t i = 0; i < output.size(); ++i) {
+      if (!recognized[i]) continue;
+      const auto parts = words.find(i);
+      if (parts == words.end()) expanded.push_back(std::move(output[i]));
+      else expanded.insert(expanded.end(), std::make_move_iterator(parts->second.begin()),
+                           std::make_move_iterator(parts->second.end()));
+    }
+    return expanded;
   }
   std::size_t kept = 0;
   for (std::size_t i = 0; i < output.size(); ++i) {

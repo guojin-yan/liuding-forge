@@ -10,6 +10,8 @@ liuding-forge-vision ocr --source page.png --det-weights det/inference.pdiparams
 
 结果按读序返回 `lines`。每行含原图像素坐标 `quad`、`detection_score`、UTF-8 `text` 和 `recognition_score`。检测采用 DB，按四边形透视裁切，窄高文本行旋转后送入 CTC 识别器。模型输入为单张原始方向图像。C++ 入口 `PpOcrV6TinyPipeline::recognize` 接收 CPU RGB `uint8[H,W,3]`，可设置 `OcrOptions`。每个模型可独立选择固定部署权重或相应本地 checkpoint，使用 `--det-checkpoint` 或 `--rec-checkpoint` 替换对应权重参数。`--rec-weights` 也可直接使用下述固定识别训练权重。
 
+`ocr` 和 `ocr-eval` 支持 `--granularity word`，C++ 对应 `OcrOptions::granularity = OcrOutputGranularity::word`。默认 `line` 维持行级输出。词级模式使用同一次 CTC 前向中置信度至少 0.5 的内嵌 ASCII 空格切分横向裁片，并把估计的词框投回原图。单个区域最多拆为 16 个词。没有可靠边界、旋转过或几何无效的区域继续按整行返回。成功拆出的词继承原框的检测分数，识别分数按各词保留的 CTC 步计算。CLI 词级结果额外包含 `"granularity":"word"`，其 `lines` 数组仍使用原字段。
+
 整图流水线对 DB 最小外接矩形做连续扩张，随后将顶点舍入到原图像素。与使用整数多边形偏移的 PaddleOCR DB 后处理对照时，应分别比较解码后的像素、检测概率图和裁切框。JPEG 解码差异可能改变临界框的取舍，裁切框的像素级差异也可能改变转写。
 
 复现整图差异时可向 C++ 接口提供解码后的 RGB 像素，并用同一份像素转成 BGR 作为 PaddleOCR 预处理的输入。检测使用同一画布，识别对照再固定四边形和裁片宽度。独立检测命令 `ocr-val` 使用配方的固定高宽。`ocr-eval` 按原图比例将长边限制为默认的 960 像素，再将画布两边取整至 32 的倍数。报告检测或整图指标时应注明画布设置。
@@ -27,6 +29,8 @@ liuding-forge-vision ocr-eval --manifest pages.json --det-weights det/inference.
 结果包含页面数、清单和图片内容的 `dataset_sha256`，以及 `localization` 和 `end_to_end` 的匹配数、预测数、标注数、precision、recall 和 Hmean。按流水线读序处理预测，先剔除与任一忽略区重叠超过预测面积一半的框，再与 IoU 大于 0.5 的未匹配标注作最大 IoU 匹配，平手按标注顺序。端到端命中还要求整行文字逐字相等，保留大小写与空格。报告另含成功定位的匹配对上的整行精确匹配率。分母为零时对应指标为零。该命令使用 Liuding Forge 的计分口径，各数据集的官方结果需用相应官方评估器单独报告。
 
 独立识别的 `ocr-val` 从行清单读取预裁片，按配方设置固定画布并对清单中的全部样本统计字符错误率。整图评估的转写精确匹配率只统计检测成功定位的词，受框的位置、透视裁切和动态画布影响。排查裁切误差时，可在同一批成功定位的词上使用同一份解码像素、识别权重和画布，分别按标注框与预测框裁切并比较转写。
+
+按词标注的整页数据可使用 `ocr-eval --granularity word`。比较评估结果时，两侧应统一输出粒度和标注粒度。
 
 ## 模型接口
 
