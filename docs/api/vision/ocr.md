@@ -67,6 +67,8 @@ liuding-forge-vision ocr-eval --manifest pages.json --det-weights det/inference.
 
 检测训练检查点保存当前模型权重。PaddleOCR v3.7.0 检测配方还对每次更新后的模型状态应用阈值式 EMA，原生训练暂未实现该选项。在同一条 64 步 Paddle 短训轨迹上，使用原权重和 EMA 权重在 128 张独立留出页上分别评估，两者在同一默认 DB 后处理下均未输出检测框。官方完整配方的收敛表现仍需验证。 [PaddleOCR 固定检测配方](https://github.com/PaddlePaddle/PaddleOCR/blob/b03f46425e8ff4442b268ce449e3eef758146cd4/configs/det/PP-OCRv6/PP-OCRv6_tiny_det.yml)
 
+Windows/W7900 上用 256 张 COCO-Text 派生页进行 FP32 随机初始化训练，B4、640×640、16 轮、两轮预热与余弦调度。通过公开 CLI 在第 256 和 512 步恢复，完成全部 1,024 步。默认 DB 阈值下，最终检查点在训练页和 128 张独立留出页上均未输出检测框。固定部署检测权重在同一留出集的固定 640×640 画布下达到 27.91% Hmean。该实训使用原生 DB 监督与固定尺寸预处理，官方 ICDAR2015 增强配方仍待独立验证。
+
 检测和识别默认使用固定 `learning_rate`。设定 `"lr_schedule":"paddle_cosine"` 可启用 PaddleOCR v3.7.0 的线性预热与余弦调度。可选 `warmup_epochs` 为不超过 `epochs` 的非负整数，默认 0。使用预热时首步学习率为 0，随后线性增长，预热后的第一步使用基础学习率。余弦周期按完整计划更新数计算，每轮包含最后一个不足批大小的批次。续训按保存的下一次更新编号计算学习率，启用的调度及预热设置参与恢复身份。调度训练报告含 `last_learning_rate`。 [PaddleOCR 固定调度源码](https://github.com/PaddlePaddle/PaddleOCR/blob/b03f46425e8ff4442b268ce449e3eef758146cd4/ppocr/optimizer/learning_rate.py)
 
 可从 [检测配方](../../../recipes/vision/suite/ppocrv6-tiny-det.json) 或 [识别配方](../../../recipes/vision/suite/ppocrv6-tiny-rec.json) 开始。`manifest` 与 `dictionary` 相对配方解析。
