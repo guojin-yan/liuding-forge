@@ -86,7 +86,9 @@ $recipe | ConvertTo-Json -Depth 64 | Set-Content -LiteralPath mask-rcnn-finetune
 
 `train` 与 `val` 读取 COCO 实例标注时接受有效多边形或 COCO RLE。默认多边形读取会折叠连续重复坐标，并拒绝自交、重叠和退化边界。可在实例分割配方的 `dataset` 或 `validation` 中设置 `"coco_polygon_rle": true`，按 COCO 栅格化规则将多边形转换为原图尺寸的列优先 RLE。已有 RLE 直接读取，坐标、框、面积、顶点和 RLE 预算仍受检查。采样点计入 `limits.max_geometry_checks`，生成的游程计入 `limits.max_rle_runs`。切换此选项会改变配方和数据身份，续训须保留原设置。`val` 报告 `native.mask_ap.r101/v1`，官方 COCO AP 使用独立评估器计算。
 
-原生掩码 `val` 对逐图的预测数 × 标注数 × 原图像素数使用 10 亿工作量上限。高密度标注可能触发该限制。评估完整 COCO val2017 可使用原图坐标预测和独立 COCO 评估器，沿用固定分数阈值与每图实例上限。
+原生掩码 `val` 将原图二值掩码打包为 64 位字，精确计算同类掩码的交集及并集。普通目标使用交并比，crowd 目标使用交集除以预测面积。逐图检查预测数 × 标注数 × 每张掩码的字数，上限为 33,554,432，掩码元素和匹配对数也有各自上限。评估 COCO val2017 原始标注时，可在 `validation` 启用 `coco_polygon_rle`，设置 `max_geometry_checks: 90000000` 和 `max_rle_runs: 40000000`，并在 B1、`image_size: 640` 配方的 `evaluation` 中使用 `confidence: 0.05`、`nms_iou: 0.5`、`max_detections: 100`、`max_candidates: 65536` 和 `max_mask_elements: 134217728`。`dataset` 仍需要独立训练源。正式 COCO AP 继续按原图坐标用独立 COCO 评估器计算。
+
+在上述配方与固定 COCO_V1 权重下，Windows/W7900 的公开 `val` 已对原始 val2017 全部 5,000 张图完成评估。`native.mask_ap.r101/v1` 的掩码 AP 为 30.2862%，AP50 为 49.4861%。
 
 配方默认要求确定性算法。原生 GPU ROIAlign 反向会拒绝此模式。在使用该算子的 GPU 构建上训练 Mask R-CNN 时，可显式设置 `"deterministic": false`，并在暂停和恢复时使用同一配方。检查点可恢复训练状态，独立运行的逐位训练轨迹仍未通过验证。ROCm 实训对照应记录 MIOpen 查找库的起始状态，同一卷积几何选用不同 solver 时可产生浮点差异。
 

@@ -8,6 +8,7 @@
 #include <jyppx/liuding/vision/models/rcnn/mask_rcnn.hpp>
 #include <jyppx/liuding/vision/ops/roi.hpp>
 #include <jyppx/liuding/vision/tasks/mask_rcnn.hpp>
+#include <jyppx/liuding/vision/tasks/metrics.hpp>
 #include <jyppx/liuding/vision/tasks/workflow/binding.hpp>
 
 #include <torch/torch.h>
@@ -22,6 +23,47 @@ namespace r = models::rcnn;
 namespace t = tasks;
 namespace ref = mask_rcnn_reference;
 using I = std::int64_t;
+
+t::ImageResult MetricMask(Tensor masks, double score) {
+  return {.boxes = torch::tensor({{0., 0., 2., 65.}}),
+          .scores = torch::tensor({score}, torch::kFloat64),
+          .classes = torch::zeros({1}, torch::kInt64),
+          .masks = std::move(masks)};
+}
+
+TEST(VisionMaskRcnn, PackedMaskMetricPreservesExactThresholdsAndCrowdRules) {
+  const auto index = torch::arange(130).view({2, 65}).transpose(0, 1).unsqueeze(0);
+  const auto p = MetricMask(index.ge(63).to(torch::kFloat32), .9);
+  const auto g = MetricMask(index.ge(64).to(torch::kFloat32).mul(-2), .5);
+  ASSERT_FALSE(p.masks.is_contiguous());
+  ASSERT_FALSE(g.masks.is_contiguous());
+  const auto pb = p.masks.to(torch::kBool), gb = g.masks.to(torch::kBool);
+  const auto exact = (pb & gb).sum().item<double>() / (pb | gb).sum().item<double>();
+  const t::TaskMetricOptions options{.dataset_id = "masks",
+                                     .classes_id = "one-class",
+                                     .num_classes = 1,
+                                     .thresholds = {.5, exact, 1.}};
+  t::TaskMetric metric(options);
+  metric.update(1, p, g);
+  const auto regular = metric.compute().classes.at(0).ap_by_threshold;
+  ASSERT_EQ(regular.size(), 3U);
+  EXPECT_NEAR(regular[0], 1., 1e-12);
+  EXPECT_NEAR(regular[1], 1., 1e-12);
+  EXPECT_EQ(regular[2], 0.);
+
+  const auto subset = MetricMask(index.eq(129), .9);
+  const auto flag = torch::ones({1}, torch::kBool);
+  t::TaskMetric crowd(options), ignored(options);
+  crowd.update(1, subset, g, {}, {}, flag);
+  ignored.update(1, subset, g, {}, flag);
+  crowd.update(2, g, g);
+  ignored.update(2, g, g);
+  EXPECT_NEAR(crowd.compute().classes.at(0).ap_by_threshold.at(2), 1., 1e-12);
+  EXPECT_NEAR(ignored.compute().classes.at(0).ap_by_threshold.at(2), .5, 1e-12);
+  t::TaskMetric restored(options);
+  restored.load_state(crowd.save_state());
+  EXPECT_EQ(restored.save_state(), crowd.save_state());
+}
 
 TEST(VisionMaskRcnn, CocoPolygonRleRoundTripBindsRecipeIdentity) {
   const auto root = std::filesystem::current_path();

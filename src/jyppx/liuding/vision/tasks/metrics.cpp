@@ -9,6 +9,7 @@
 #include <jyppx/liuding/vision/tasks/metrics.hpp>
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <nlohmann/json.hpp>
 #include <numeric>
@@ -55,6 +56,68 @@ Tensor Flag(const Tensor& value, I size) {
       value.scalar_type() != torch::kBool)
     throw InvalidArgument("Metric ignore/crowd requires CPU bool target rows");
   return value;
+}
+
+struct PackedMasks {
+  std::vector<std::uint64_t> words;
+  std::vector<I> areas;
+};
+
+PackedMasks PackMasks(const Tensor& masks, I pixels, I words_per_mask) {
+  const auto count = masks.size(0);
+  const auto binary = masks.to(torch::kBool).contiguous();
+  const auto* source = binary.const_data_ptr<bool>();
+  PackedMasks packed;
+  packed.words.resize(count * words_per_mask);
+  packed.areas.resize(count);
+  auto* destination = packed.words.data();
+  for (I row = 0; row < count; ++row) {
+    for (I offset = 0; offset < pixels; offset += 64) {
+      const auto width = (std::min)(I{64}, pixels - offset);
+      std::uint64_t word = 0;
+      for (I bit = 0; bit < width; ++bit)
+        word |= static_cast<std::uint64_t>(source[bit]) << bit;
+      *destination++ = word;
+      packed.areas[row] += std::popcount(word);
+      source += width;
+    }
+  }
+  return packed;
+}
+
+void MaskSimilarities(const ImageResult& prediction, const ImageResult& target,
+                      const Tensor& crowd, Tensor& similarities) {
+  const auto np = similarities.size(0), nt = similarities.size(1);
+  if (np == 0 || nt == 0) return;
+  const auto pixels = target.masks.numel() / nt;
+  if (pixels == 0) return;
+  const auto words = 1 + (pixels - 1) / 64;
+  constexpr I max_word_pairs = 32 * 1024 * 1024;
+  if (np > max_word_pairs / words / nt)
+    throw ResourceExhausted("Mask AP packed word work bound exceeded");
+  const auto p = PackMasks(prediction.masks, pixels, words);
+  const auto t = PackMasks(target.masks, pixels, words);
+  const auto pc = prediction.classes.accessor<I, 1>();
+  const auto tc = target.classes.accessor<I, 1>();
+  const auto crowd_rows = crowd.accessor<bool, 1>();
+  auto values = similarities.accessor<double, 2>();
+  for (I i = 0; i < np; ++i) {
+    const auto* p_words = p.words.data() + i * words;
+    for (I j = 0; j < nt; ++j) {
+      // Matching only reads similarities between rows of the same class.
+      if (pc[i] != tc[j]) continue;
+      const auto* t_words = t.words.data() + j * words;
+      I intersection = 0;
+      for (I k = 0; k < words; ++k)
+        intersection += std::popcount(p_words[k] & t_words[k]);
+      const auto denominator = crowd_rows[j]
+                                   ? p.areas[i]
+                                   : p.areas[i] + (t.areas[j] - intersection);
+      values[i][j] = denominator > 0
+                         ? static_cast<double>(intersection) / denominator
+                         : 0.;
+    }
+  }
 }
 }  // namespace
 struct TaskMetric::Impl {
@@ -136,19 +199,7 @@ void TaskMetric::update(std::uint64_t image_id, const ImageResult& prediction,
         prediction.masks.size(2) != target.masks.size(2))
       throw InvalidArgument(
           "Mask AP requires one common original pixel canvas");
-    const auto pixels = target.masks.size(1) * target.masks.size(2);
-    if (pixels > 0 && np * nt > 1000000000LL / pixels)
-      throw ResourceExhausted("Mask AP pair/pixel work bound exceeded");
-    auto p = prediction.masks.to(torch::kBool),
-         t = target.masks.to(torch::kBool);
-    for (I i = 0; i < np; ++i)
-      for (I j = 0; j < nt; ++j) {
-        const double intersection = (p[i] & t[j]).sum().item<double>();
-        const double denominator = crowd[j].item<bool>()
-                                       ? p[i].sum().item<double>()
-                                       : (p[i] | t[j]).sum().item<double>();
-        similarities[i][j] = denominator > 0 ? intersection / denominator : 0;
-      }
+    MaskSimilarities(prediction, target, crowd, similarities);
   } else if (o.task == TaskKind::obb) {
     similarities = vision_ops::pairwise_quadrilateral_iou(
         prediction.oriented_corners, target.oriented_corners,
