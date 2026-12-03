@@ -2,7 +2,7 @@
 # Product: 六丁炼算 (Liuding Forge)
 # Project alias: JYPPX Training Framework
 # Licensed under the Apache License, Version 2.0.
-"""Verify that OCR training and validation reports cannot overwrite inputs."""
+"""Verify OCR recipe and output-path validation through the public CLI."""
 
 import argparse
 import json
@@ -56,6 +56,17 @@ def main():
         inputs = {path: path.read_bytes() for path in root.iterdir()}
         training = ["ocr-train", "--checkpoint", "rejected.checkpoint", "--steps", "1"]
         validation = ["ocr-val", "--checkpoint", "valid.checkpoint"]
+
+        for recipe, value, message in (
+            ("det.json", 0, "Detection recipe takes no ctc_l2"),
+            *(("rec.json", value, "OCR ctc_l2 must be a finite nonnegative number")
+              for value in (-1e-5, "0", True, None)),
+        ):
+            specification = json.loads((root / recipe).read_bytes())
+            write("invalid-l2.json", dict(specification, ctc_l2=value))
+            result = run(*training, "--recipe", "invalid-l2.json")
+            assert result.returncode != 0 and message in result.stdout, result.stdout
+            assert not (root / "rejected.checkpoint").exists()
 
         def reject(command, recipe, output):
             result = run(*command, "--recipe", recipe, "--output", output)

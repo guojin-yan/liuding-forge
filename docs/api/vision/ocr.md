@@ -65,6 +65,8 @@ liuding-forge-vision ocr-eval --manifest pages.json --det-weights det/inference.
 
 识别模板的 `"nrtr_mode":"paddle_3_7"` 使用 6910 类 NRTR、无偏置的内存投影和返回零的 padding 嵌入。已有配方的 `"paddle"` 继续用原 6909 类布局，省略字段或显式使用 `"legacy"` 则选原带偏置的 6909 类布局。续训要求模式一致。`ocr-val` 和整图推理从识别检查点读取模式。直接使用 C++ 时，训练模型构造函数接收模式枚举、固定权重的完整字节，或无参选择 `legacy`。
 
+识别训练可设置 `"ctc_l2":1e-5`，采用 PaddleOCR v3.7.0 的 CTC 输出投影正则系数。Adam 对 `ctc2.weight` 和 `ctc2.bias` 的梯度应用耦合 L2，其余参数的系数为零。字段取有限非负数，省略和显式设为零使用同一续训身份。非零系数须在续训时保持一致。检测配方拒绝此字段。官方配方中的全局 L2 仍待复现。 [官方识别配方](https://github.com/PaddlePaddle/PaddleOCR/blob/b03f46425e8ff4442b268ce449e3eef758146cd4/configs/rec/PP-OCRv6/PP-OCRv6_tiny_rec.yml)
+
 `ocr-train --init-weights PP-OCRv6_tiny_rec_pretrained.pdparams` 在 `paddle_3_7` 配方下加载固定官方识别训练权重后新建 Adam，适用于微调。该文件为 71,528,759 字节，SHA-256 为 `960cb4aa5276e3ac235b7f671fb8c9a7c1c1423617da0f96da66a33d0ed53f84`。C++ 校验完整文件后加载张量；恢复时使用 `--resume`，只需已生成的检查点和同一配方。训练初始化当前覆盖此识别资产。 [官方发布页](https://github.com/PaddlePaddle/PaddleOCR/blob/b03f46425e8ff4442b268ce449e3eef758146cd4/docs/version3.x/module_usage/text_recognition.md) · [训练权重](https://paddle-model-ecology.bj.bcebos.com/paddlex/official_pretrained_model/PP-OCRv6_tiny_rec_pretrained.pdparams)
 
 识别清单使用 `[{"image":"line.png","text":"OCR 文本"}]`。行标签支持固定字典内的字符，最多 25 个，且须能在 40 个 CTC 时间步内对齐。检测配方设 `task` 为 `det`，省略 `dictionary`，画布宽高为 64 到 4000 内的 32 倍数。检测清单使用 `[{"image":"page.png","boxes":[{"quad":[[12,8],[90,8],[90,28],[12,28]],"ignore":false}]}]`，四边形沿边界顺序排列，坐标属于解码后的原图。两种清单的图片路径均相对清单解析。

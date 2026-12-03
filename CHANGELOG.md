@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+- PP-OCRv6 tiny 识别训练可为 CTC 输出投影的权重和偏置设置 Adam 耦合 L2。非零 `ctc_l2` 系数参与续训身份校验。
+
 - 修复 Mask R-CNN 多图验证与推理中的 box ROIAlign 采样超限。评估对候选框分块采样，保留候选数和顺序。
 
 - Mask R-CNN 支持原生离线转换固定 torchvision COCO_V1 权重，输出 80 类的 Safetensors 权重供现有训练与推理入口加载。
