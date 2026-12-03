@@ -26,6 +26,8 @@ liuding-forge-vision ocr-eval --manifest pages.json --det-weights det/inference.
 
 结果包含页面数、清单和图片内容的 `dataset_sha256`，以及 `localization` 和 `end_to_end` 的匹配数、预测数、标注数、precision、recall 和 Hmean。按流水线读序处理预测，先剔除与任一忽略区重叠超过预测面积一半的框，再与 IoU 大于 0.5 的未匹配标注作最大 IoU 匹配，平手按标注顺序。端到端命中还要求整行文字逐字相等，保留大小写与空格。报告另含成功定位的匹配对上的整行精确匹配率。分母为零时对应指标为零。该命令使用 Liuding Forge 的计分口径，各数据集的官方结果需用相应官方评估器单独报告。
 
+独立识别的 `ocr-val` 从行清单读取预裁片，按配方设置固定画布并对清单中的全部样本统计字符错误率。整图评估的转写精确匹配率只统计检测成功定位的词，受框的位置、透视裁切和动态画布影响。排查裁切误差时，可在同一批成功定位的词上使用同一份解码像素、识别权重和画布，分别按标注框与预测框裁切并比较转写。
+
 ## 模型接口
 
 `PpOcrV6TinyDet` 和 `create_ppocrv6_tiny_det` 接收检测 `inference.pdiparams` 的完整字节。模型输入为 BGR FP32 `[B,3,H,W]`，两边为 32 的倍数。调用 `prepare_ocr_detection` 可取得已按通道归一化的输入。输出为 `[B,1,H,W]` 的文本区域概率。
