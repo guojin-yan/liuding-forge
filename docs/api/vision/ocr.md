@@ -18,6 +18,8 @@ liuding-forge-vision ocr --source page.png --det-weights det/inference.pdiparams
 
 识别画布宽度按每个裁片计算，最小 320、最大 3200。`recognition_batch_size` 限制单个窗口的裁片数，窗口内仅把画布宽度相同的裁片分到同一批。与按宽高比分组并统一加宽画布的推理结果比较时，应固定画布宽度。右侧补零范围变化可影响 CTC 转写。
 
+Windows/W7900 上的动态尺寸推理应分别报告首次使用后端缓存和复用缓存的耗时。用固定 PP-OCRv6 tiny 部署权重处理同一 128 张 COCO-Text 派生页面，预热 16 页后，首次 W7900 进程的 128 页区间为 27.39 秒，复用该任务缓存的两次进程为 2.67 和 2.68 秒。三次预测一致。该区间包括 JPEG 读取与解码、检测、裁片识别和结果整理。
+
 ## 整图评估
 
 ```powershell
