@@ -84,6 +84,8 @@ $recipe | ConvertTo-Json -Depth 64 | Set-Content -LiteralPath mask-rcnn-finetune
 
 在 Windows/W7900 上，以同一份 COCO_V1 权重、80 类、COCO val2017 全部 5,000 张图和 pycocotools 2.0.11 评估。原生 640 方形得到框 AP 33.31%、掩码 AP 30.29%，800 方形得到 36.05%、32.61%。torchvision `0.29.0a0+rocm10.1.0` 默认缩放得到 37.89%、34.56%。三种配置的小目标掩码 AP 分别为 9.05%、11.37% 和 15.64%，Torch 保留显存峰值分别为 828、1,016 和 1,990 MiB。每种配置各运行一轮，使用独立的后端查找缓存。此结果覆盖固定权重的推理质量与单次资源测量，稳定吞吐和训练轨迹需要各自验证。
 
+`val` 读取 COCO 实例标注时接受有效多边形或 COCO RLE。遇到 `polygon.repeated_edge_vertex` 时，可在独立标注副本中将对应实例的 `segmentation` 按原图尺寸栅格化并存为 COCO RLE，保留图像、类别、框和 `iscrowd` 字段。评估记录应区分 `val` 的 `native.mask_ap.r101/v1` 与独立 pycocotools 的 COCO AP。
+
 配方默认要求确定性算法。原生 GPU ROIAlign 反向会拒绝此模式。在使用该算子的 GPU 构建上训练 Mask R-CNN 时，可显式设置 `"deterministic": false`，并在暂停和恢复时使用同一配方。检查点可恢复训练状态，独立运行的逐位训练轨迹仍未通过验证。ROCm 实训对照应记录 MIOpen 查找库的起始状态，同一卷积几何选用不同 solver 时可产生浮点差异。
 
 [扩展配方目录](../../../recipes/vision/extensions/)提供 schema2 起点，数据仍只进入 `VisionSample`、`ImageDataset` 和 `ImageBatch`。旧 schema1 及原五任务枚举保留；新增字段不能降级到 schema1。`template` 可生成指定模型与任务的起点。
