@@ -11,6 +11,9 @@
 #include <jyppx/liuding/interop/file_state_archive.hpp>
 #include <jyppx/liuding/vision/models/ocr/pipeline.hpp>
 
+#include <ATen/ops/_foreach_add.h>
+#include <ATen/ops/_foreach_copy.h>
+#include <ATen/ops/_foreach_mul.h>
 #include <torch/optim/adam.h>
 #include <torch/serialize/archive.h>
 
@@ -22,6 +25,7 @@
 #include <nlohmann/json.hpp>
 #include <numbers>
 #include <numeric>
+#include <optional>
 #include <set>
 #include <sstream>
 #include <type_traits>
@@ -112,6 +116,7 @@ struct Recipe {
   double ctc_l2;
   double ctc_hidden_l2;
   o::PpOcrV6TinyNrtrMode nrtr_mode;
+  std::optional<double> paddle_ema_decay;
 
   Json identity() const {
     Json result{{"task", recognition ? "rec" : "det"},
@@ -133,15 +138,28 @@ struct Recipe {
       result["lr_schedule"] = "paddle_cosine";
       result["warmup_epochs"] = warmup_epochs;
     }
+    if (paddle_ema_decay) result["paddle_ema_decay"] = *paddle_ema_decay;
     return result;
   }
 };
+
+std::optional<double> parse_paddle_ema_decay(const Json& json) {
+  const auto value = json.find("paddle_ema_decay");
+  if (value == json.end()) return std::nullopt;
+  if (json.at("task") != "det")
+    throw j::InvalidArgument("OCR paddle_ema_decay requires a detection recipe");
+  if (value->is_number()) {
+    const auto decay = value->get<double>();
+    if (std::isfinite(decay) && decay >= 0 && decay < 1) return decay;
+  }
+  throw j::InvalidArgument("OCR paddle_ema_decay must be a number in [0,1)");
+}
 
 Recipe parse_recipe(const fs::path& path, const Json& json) {
   fields(json, {"schema_version", "task", "manifest", "dictionary", "device",
                 "height", "width", "batch", "epochs", "seed", "learning_rate",
                 "l2", "ctc_l2", "ctc_hidden_l2", "nrtr_mode", "lr_schedule",
-                "warmup_epochs"});
+                "warmup_epochs", "paddle_ema_decay"});
   const auto task = json.at("task").get<std::string>();
   if (json.at("schema_version") != 1 || (task != "rec" && task != "det"))
     throw j::InvalidArgument("Unsupported OCR recipe version or task");
@@ -199,7 +217,8 @@ Recipe parse_recipe(const fs::path& path, const Json& json) {
                 l2_coefficient("l2"),
                 l2_coefficient("ctc_l2"),
                 l2_coefficient("ctc_hidden_l2"),
-                parse_nrtr_mode(json)};
+                parse_nrtr_mode(json),
+                parse_paddle_ema_decay(json)};
   const auto dimension = [&](const char* key, int default_value) {
     const auto value =
         json.value(key, static_cast<std::uint64_t>(default_value));
@@ -413,6 +432,62 @@ j::interop::FileStateArchiveOptions archive_options(bool read_only) {
 
 using Module = std::shared_ptr<torch::nn::Module>;
 
+class PaddleDetectionEma {
+ public:
+  PaddleDetectionEma(const Module& model, double decay) : decay_(decay) {
+    for (const auto& parameter : model->named_parameters())
+      source_.push_back(parameter.value().detach());
+    for (const auto& buffer : model->named_buffers()) {
+      // The native BatchNorm counters have no Paddle counterpart.
+      if (buffer.value().is_floating_point()) source_.push_back(buffer.value());
+    }
+    std::vector<std::int64_t> sizes;
+    sizes.reserve(source_.size());
+    for (const auto& value : source_) sizes.push_back(value.numel());
+    const auto size = std::accumulate(sizes.begin(), sizes.end(), std::int64_t{0});
+    values_ = torch::zeros({size}, source_.front().options());
+    shadow_ = values_.split_with_sizes(sizes);
+    for (std::size_t i = 0; i < shadow_.size(); ++i)
+      shadow_[i] = shadow_[i].view(source_[i].sizes());
+  }
+
+  void update(std::uint64_t previous_updates) {
+    const auto decay = threshold_decay(previous_updates);
+    values_.mul_(decay);
+    at::_foreach_add_(shadow_, at::_foreach_mul(source_, 1.0 - decay));
+  }
+
+  void load(torch::serialize::InputArchive& state) {
+    Tensor saved;
+    state.read("ema", saved);
+    if (!saved.is_contiguous() || saved.sizes() != values_.sizes() ||
+        saved.scalar_type() != values_.scalar_type() ||
+        saved.device() != values_.device())
+      throw j::CompatibilityError("Invalid OCR detection EMA tensor");
+    values_.copy_(saved);
+  }
+
+  void apply_for_inference(std::uint64_t updates) {
+    if (updates == 0)
+      throw j::CompatibilityError("OCR detection EMA has no completed updates");
+    const auto decay = threshold_decay(updates - 1);
+    values_.div_(1.0 - std::pow(decay, static_cast<double>(updates)));
+    at::_foreach_copy_(source_, shadow_);
+  }
+
+  const Tensor& values() const noexcept { return values_; }
+
+ private:
+  double threshold_decay(std::uint64_t previous_updates) const {
+    const auto step = static_cast<double>(previous_updates);
+    return (std::min)(decay_, (1.0 + step) / (10.0 + step));
+  }
+
+  double decay_;
+  std::vector<Tensor> source_, shadow_;
+  Tensor values_;
+};
+
 torch::optim::Adam make_optimizer(const Module& model, const Recipe& recipe) {
   const auto options = torch::optim::AdamOptions(recipe.learning_rate);
   if (recipe.l2 == 0 && recipe.ctc_l2 == 0 && recipe.ctc_hidden_l2 == 0)
@@ -450,7 +525,8 @@ torch::optim::Adam make_optimizer(const Module& model, const Recipe& recipe) {
 }
 
 void save(const fs::path& path, const Json& metadata, const Module& model,
-          const torch::optim::Adam& optimizer, bool gpu) {
+          const torch::optim::Adam& optimizer, bool gpu,
+          const PaddleDetectionEma* ema = nullptr) {
   torch::serialize::OutputArchive state, network, optim, random;
   model->save(network);
   optimizer.save(optim);
@@ -465,11 +541,12 @@ void save(const fs::path& path, const Json& metadata, const Module& model,
   state.write("model", network);
   state.write("optimizer", optim);
   state.write("rng", random);
+  if (ema) state.write("ema", ema->values());
   std::ostringstream stream(std::ios::binary);
   state.save_to(stream);
   j::interop::FileStateArchive archive(path, archive_options(false));
   archive.begin({{kParticipant,
-                  1,
+                  ema ? 2U : 1U,
                   j::RestoreLevel::bounded,
                   {{"metadata", "application/json", kMetadataBytes, true},
                    {"state", "application/octet-stream", kStateBytes, true}},
@@ -483,18 +560,24 @@ void save(const fs::path& path, const Json& metadata, const Module& model,
 struct Checkpoint {
   j::interop::FileStateArchive archive;
   Json metadata;
+  std::optional<double> ema_decay;
 
   explicit Checkpoint(const fs::path& path)
       : archive(path, archive_options(true)) {
     const auto& reader = archive.reader_for(kParticipant);
-    if (reader.manifest().schema_version != 1)
+    const auto version = reader.manifest().schema_version;
+    if (version != 1 && version != 2)
       throw j::CompatibilityError("Unsupported OCR checkpoint schema");
     metadata =
         Json::parse(string_from(reader.read_blob("metadata", kMetadataBytes)));
+    ema_decay = parse_paddle_ema_decay(metadata.at("recipe"));
+    if ((version == 2) != ema_decay.has_value())
+      throw j::CompatibilityError("OCR detection EMA checkpoint schema mismatch");
   }
 
   void load(const Module& model, std::string_view task, const Device& device,
-            torch::optim::Adam* optimizer = nullptr) {
+            torch::optim::Adam* optimizer = nullptr,
+            std::optional<PaddleDetectionEma>* ema = nullptr) {
     if (metadata.at("recipe").at("task").get_ref<const std::string&>() != task)
       throw j::CompatibilityError("OCR checkpoint task mismatch");
     const auto payload =
@@ -504,6 +587,16 @@ struct Checkpoint {
                     payload.size(), device);
     state.read("model", network);
     model->load(network);
+    if (ema_decay) {
+      if (ema) {
+        ema->emplace(model, *ema_decay).load(state);
+      } else {
+        torch::NoGradGuard guard;
+        PaddleDetectionEma evaluation(model, *ema_decay);
+        evaluation.load(state);
+        evaluation.apply_for_inference(metadata.at("next_step").get<std::uint64_t>());
+      }
+    }
     if (optimizer) {
       torch::serialize::InputArchive optim, random;
       state.read("optimizer", optim);
@@ -782,6 +875,7 @@ Json train(const fs::path& path, const Json& specification,
   model->to(recipe.device);
   model->train();
   auto optimizer = make_optimizer(model, recipe);
+  std::optional<PaddleDetectionEma> ema;
   std::uint64_t start = 0;
   Json initialization;
   if (!initial_weights.empty())
@@ -798,7 +892,9 @@ Json train(const fs::path& path, const Json& specification,
     if (saved.metadata.contains("initial_weights_sha256"))
       initialization = saved.metadata.at("initial_weights_sha256");
     saved.load(model, recipe.recognition ? "rec" : "det", recipe.device,
-               &optimizer);
+               &optimizer, &ema);
+  } else if (recipe.paddle_ema_decay) {
+    ema.emplace(model, *recipe.paddle_ema_decay);
   }
   const auto end = start + std::min(total - start, steps);
   std::vector<std::size_t> indices;
@@ -860,13 +956,14 @@ Json train(const fs::path& path, const Json& specification,
         group.options().set_lr(last_rate);
     }
     optimizer.step();
+    if (ema) ema->update(step);
   }
   Json metadata{{"recipe", identity},
                 {"dataset_sha256", data.identity},
                 {"next_step", end}};
   if (!initialization.is_null())
     metadata["initial_weights_sha256"] = std::move(initialization);
-  save(checkpoint, metadata, model, optimizer, gpu);
+  save(checkpoint, metadata, model, optimizer, gpu, ema ? &*ema : nullptr);
   metadata["completed"] = end == total;
   metadata["last_loss"] = last_loss;
   metadata["updates"] = end - start;

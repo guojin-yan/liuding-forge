@@ -67,7 +67,9 @@ liuding-forge-vision ocr-eval --manifest pages.json --det-weights det/inference.
 
 识别使用 `PpOcrV6TinyRecTraining` 的 CTC 和 NRTR 两项监督。检测使用 `PpOcrV6TinyDetTraining` 的 DB 主头与三个辅助头。命令行支持从随机初态训练 FP32 Adam，使用固定尺寸和按 seed/epoch 洗牌。官方数据增强和完整训练配方仍需单独验证。
 
-检测训练检查点保存当前模型权重。PaddleOCR v3.7.0 检测配方还对每次更新后的模型状态应用阈值式 EMA，原生训练暂未实现该选项。在同一条 64 步 Paddle 短训轨迹上，使用原权重和 EMA 权重在 128 张独立留出页上分别评估，两者在同一默认 DB 后处理下均未输出检测框。官方完整配方的收敛表现仍需验证。 [PaddleOCR 固定检测配方](https://github.com/PaddlePaddle/PaddleOCR/blob/b03f46425e8ff4442b268ce449e3eef758146cd4/configs/det/PP-OCRv6/PP-OCRv6_tiny_det.yml)
+检测训练配方可设 `"paddle_ema_decay": 0.9998`，启用 PaddleOCR v3.7.0 的阈值式 EMA。衰减上限取 `[0,1)`，从零开始累积参数和浮点缓冲区，每次 Adam 更新后使用 `min(上限, (1+step)/(10+step))`，其中 `step` 为该次更新前的已完成步数。检查点保存原模型和未校正的 EMA。续训同时恢复两者，要求配方继续使用相同选项。`ocr-val --checkpoint`、`ocr --det-checkpoint` 和 `ocr-eval --det-checkpoint` 加载经过偏差校正的 EMA 浮点权重，整数 BatchNorm 计数使用原模型的保存值。省略该字段时沿用当前模型权重及旧检查点格式。识别配方不接受该字段。
+
+在同一条 64 步 Paddle 短训轨迹上，使用原权重和 EMA 权重在 128 张独立留出页上分别评估，两者在同一默认 DB 后处理下均未输出检测框。官方完整配方的收敛表现仍需验证。 [PaddleOCR 固定检测配方](https://github.com/PaddlePaddle/PaddleOCR/blob/b03f46425e8ff4442b268ce449e3eef758146cd4/configs/det/PP-OCRv6/PP-OCRv6_tiny_det.yml)
 
 Windows/W7900 上用 256 张 COCO-Text 派生页进行 FP32 随机初始化训练，B4、640×640、16 轮、两轮预热与余弦调度。通过公开 CLI 在第 256 和 512 步恢复，完成全部 1,024 步。默认 DB 阈值下，最终检查点在训练页和 128 张独立留出页上均未输出检测框。固定部署检测权重在同一留出集的固定 640×640 画布下达到 27.91% Hmean。该实训使用原生 DB 监督与固定尺寸预处理，官方 ICDAR2015 增强配方仍待独立验证。
 

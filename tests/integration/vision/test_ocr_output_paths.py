@@ -73,6 +73,9 @@ def main():
             ("det.json", "lr_schedule", "cosine", "OCR lr_schedule must be constant or paddle_cosine"),
             ("det.json", "warmup_epochs", 1, "OCR warmup_epochs requires paddle_cosine"),
             ("det.json", "warmup_epochs", -1, "OCR recipe requires an unsigned integer: warmup_epochs"),
+            ("rec.json", "paddle_ema_decay", .9998, "OCR paddle_ema_decay requires a detection recipe"),
+            *(("det.json", "paddle_ema_decay", value, "OCR paddle_ema_decay must be a number in [0,1)")
+              for value in (-.01, 1, True, None)),
         ):
             specification = json.loads((root / recipe).read_bytes())
             write("invalid-l2.json", dict(specification, **{field: value}))
@@ -145,6 +148,23 @@ def main():
         result = run(*training, "--recipe", "changed-schedule.json", "--resume", "warmup.checkpoint")
         assert result.returncode != 0 and "OCR resume requires the same recipe" in result.stdout
         assert not (root / "rejected.checkpoint").exists()
+
+        write("ema.json", dict(scheduled, paddle_ema_decay=.9998))
+        first = scheduled_run("ema-warmup", 1, recipe="ema.json")
+        assert first["recipe"]["paddle_ema_decay"] == .9998, first
+        ema_continuous = scheduled_run("ema-continuous", 3, recipe="ema.json")
+        ema_resumed = scheduled_run("ema-resumed", 2, resume="ema-warmup", recipe="ema.json")
+        assert ema_continuous == dict(ema_resumed, updates=3), (ema_continuous, ema_resumed)
+        assert ema_continuous["last_loss"] == continuous["last_loss"], ema_continuous
+        for label in ("ema-continuous", "ema-resumed"):
+            response = run("ocr-val", "--recipe", "det.json", "--checkpoint", f"{label}.checkpoint",
+                           "--output", f"{label}-val.json")
+            assert response.returncode == 0, response.stdout
+        assert (root / "ema-continuous-val.json").read_bytes() == (root / "ema-resumed-val.json").read_bytes()
+        for recipe, checkpoint in (("ema.json", "warmup"), ("scheduled.json", "ema-warmup")):
+            result = run(*training, "--recipe", recipe, "--resume", f"{checkpoint}.checkpoint")
+            assert result.returncode != 0 and "OCR resume requires the same recipe" in result.stdout
+            assert not (root / "rejected.checkpoint").exists()
 
 
 if __name__ == "__main__":

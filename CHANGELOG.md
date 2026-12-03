@@ -14,6 +14,8 @@
 
 - PP-OCRv6 tiny 检测和识别训练配方可启用 PaddleOCR 线性预热和余弦学习率调度，暂停恢复沿用原更新位置。
 
+- PP-OCRv6 tiny 检测配方可启用 PaddleOCR 阈值式 EMA。训练检查点同时保存当前权重与累计值，续训恢复两者，验证和推理加载校正后的 EMA 权重。
+
 - PP-OCRv6 tiny 检测和识别配方可设置全局 Adam 耦合 L2，识别的两层 CTC 投影可分别指定系数。
 
 - PP-OCRv6 tiny 识别训练可为 CTC 输出投影的权重和偏置设置 Adam 耦合 L2。非零 `ctc_l2` 系数参与续训身份校验。
