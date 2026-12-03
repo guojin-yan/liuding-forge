@@ -78,9 +78,11 @@ $recipe | ConvertTo-Json -Depth 64 | Set-Content -LiteralPath mask-rcnn-finetune
 
 直接 C++ API 为 `<jyppx/liuding/vision/models/rcnn/mask_rcnn.hpp>` 和 `<jyppx/liuding/vision/tasks/mask_rcnn.hpp>`。`MaskRcnnOptions` 分别限制 mask ROI 数、每个 head 中间张量的元素量；`MaskRcnnTaskOptions` 约束目标/输出及自适应采样工作量。默认各元素/采样额度为 67,108,864，ROI 上限为 4,096；这些额度不是整个 allocator 或进程峰值上限。目标投影是无梯度的 CPU FP32 自适应 ROIAlign，会回读设备上的目标；原始输出保留四级 FPN 图直到调用方释放，不作跨批缓存。
 
-该模型独立绑定 `native-resnet50-fpn-mask-rcnn/v1` 身份，继续使用原生 Faster R-CNN 骨干、RPN、采样、损失和图像变换。与 torchvision 默认配方比较时须固定输入几何和类别顺序，训练轨迹、完整 COCO AP 和资源表现需单独验证。续训须保留相同模型/类别、完整优化器、RNG、数据和配方身份。ONNX/bundle 导出当前明确拒绝。
+该模型独立绑定 `native-resnet50-fpn-mask-rcnn/v1` 身份，继续使用原生 Faster R-CNN 骨干、RPN、采样、损失和图像变换。比较模型数值时须固定输入几何和类别顺序。续训须保留相同模型/类别、完整优化器、RNG、数据和配方身份。ONNX/bundle 导出当前明确拒绝。
 
 推理配方的 `image_size` 决定原生方形画布，示例值为 `640`。可以为同一份 COCO_V1 权重另建 `image_size: 800` 的推理配方，在自己的验证集上衡量小目标召回、掩码 AP 和显存。torchvision COCO_V1 默认按比例缩放，短边目标为 800、长边上限为 1333。比较这两种图像变换时，使用同一图像清单、原图坐标标注和 COCO 评估器，并在原生预测配置中设定 `confidence: 0.05`、`nms_iou: 0.5` 和 `max_detections: 100`。
+
+在 Windows/W7900 上，以同一份 COCO_V1 权重、80 类、COCO val2017 全部 5,000 张图和 pycocotools 2.0.11 评估。原生 640 方形得到框 AP 33.31%、掩码 AP 30.29%，800 方形得到 36.05%、32.61%。torchvision `0.29.0a0+rocm10.1.0` 默认缩放得到 37.89%、34.56%。三种配置的小目标掩码 AP 分别为 9.05%、11.37% 和 15.64%，Torch 保留显存峰值分别为 828、1,016 和 1,990 MiB。每种配置各运行一轮，使用独立的后端查找缓存。此结果覆盖固定权重的推理质量与单次资源测量，稳定吞吐和训练轨迹需要各自验证。
 
 配方默认要求确定性算法。原生 GPU ROIAlign 反向会拒绝此模式。在使用该算子的 GPU 构建上训练 Mask R-CNN 时，可显式设置 `"deterministic": false`，并在暂停和恢复时使用同一配方。检查点可恢复训练状态，独立运行的逐位训练轨迹仍未通过验证。ROCm 实训对照应记录 MIOpen 查找库的起始状态，同一卷积几何选用不同 solver 时可产生浮点差异。
 
