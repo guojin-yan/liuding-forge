@@ -76,9 +76,11 @@ J LimitsJson(data::image::AnnotationLimits limits) {
 DetectionDatasetOptions Source(const J& v, const std::filesystem::path& root,
                                DatasetSplit split, const ModelSpec& model) {
   Keys(v, {"format", "source", "image_root", "categories",
-           "allow_missing_labels", "split", "limits", "coco_detection_boxes"});
+           "allow_missing_labels", "split", "limits", "coco_detection_boxes",
+           "coco_polygon_rle"});
   DetectionDatasetOptions d;
   d.coco_detection_boxes = v.value("coco_detection_boxes", false);
+  d.coco_polygon_rle = v.value("coco_polygon_rle", false);
   if (v.contains("limits")) {
     const auto& limits = v.at("limits");
     if (!limits.is_object())
@@ -163,6 +165,7 @@ J SourceJson(const DetectionDatasetOptions& d) {
   // Keep the canonical JSON of existing default recipes unchanged.
   if (limits != LimitsJson({})) result["limits"] = limits;
   if (d.coco_detection_boxes) result["coco_detection_boxes"] = true;
+  if (d.coco_polygon_rle) result["coco_polygon_rle"] = true;
   return result;
 }
 void Results(const J& v, ResultOptions& o) {
@@ -959,11 +962,16 @@ void check_recipe(const RecipeSpec& r) {
   if (!data::image::jpeg_decode_backend_available(r.jpeg_backend))
     throw InvalidArgument("Recipe JPEG backend was not enabled at build time");
   for (const auto* source :
-       {&r.training, r.validation ? &*r.validation : nullptr})
+       {&r.training, r.validation ? &*r.validation : nullptr}) {
     if (source && source->coco_detection_boxes &&
         (source->format != DetectionDatasetFormat::coco ||
          r.model.task != TaskKind::detect))
       throw InvalidArgument("COCO box-only policy requires COCO detection");
+    if (source && source->coco_polygon_rle &&
+        (source->format != DetectionDatasetFormat::coco ||
+         r.model.task != TaskKind::instance_segment))
+      throw InvalidArgument("COCO polygon rasterization requires COCO instance segmentation");
+  }
   static_cast<void>(LimitsJson(r.training.limits));
   if (r.validation) static_cast<void>(LimitsJson(r.validation->limits));
   if (!std::isfinite(r.initial_loss_scale) || r.initial_loss_scale <= 0)

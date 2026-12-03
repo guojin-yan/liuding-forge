@@ -8,6 +8,7 @@
 #include "annotation_detail.hpp"
 
 #include <cmath>
+#include <optional>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -125,6 +126,111 @@ ImageMaskRle ReadRle(const Json& value, const VisionAnnotationRecord& image,
   return result;
 }
 
+using MaskSpan = std::pair<std::uint64_t, std::uint64_t>;
+
+// COCO Toolbox 2.0 boundary sampling (Piotr Dollar and Tsung-Yi Lin).
+// Adapted from pycocotools 2.0.11 common/maskApi.c under BSD-2-Clause.
+// See third_party/licenses/pycocotools-2.0.11-LICENSE.txt.
+void AppendCocoSpans(std::span<const ImagePoint> points,
+                     const VisionAnnotationRecord& image, ParseState& state,
+                     std::vector<MaskSpan>& spans) {
+  struct GridPoint {
+    std::int64_t x, y;
+  };
+  constexpr std::int64_t scale = 5;
+  const auto quantize = [](const ImagePoint& point) {
+    return GridPoint{static_cast<std::int64_t>(scale * point.x + .5),
+                     static_cast<std::int64_t>(scale * point.y + .5)};
+  };
+  std::vector<std::uint64_t> crossings;
+  auto previous = quantize(points.front());
+  const auto sample = [&](GridPoint next) {
+    if (previous.x != next.x) {
+      // A column center lies at 5*x + 2 in the densely sampled boundary.
+      const auto x = (std::min)(previous.x, next.x) - 2;
+      if (x >= 0 && x % scale == 0 && x / scale < image.width) {
+        const auto y = std::clamp(((std::min)(previous.y, next.y) + 2) / scale,
+                                  std::int64_t{0}, std::int64_t{image.height});
+        crossings.push_back(static_cast<std::uint64_t>(x / scale) * image.height + y);
+      }
+    }
+    previous = next;
+  };
+
+  for (std::size_t i = 0; i < points.size(); ++i) {
+    auto begin = quantize(points[i]);
+    auto end = quantize(points[(i + 1) % points.size()]);
+    const auto dx = std::abs(end.x - begin.x), dy = std::abs(end.y - begin.y);
+    const bool horizontal = dx >= dy;
+    const auto samples = (std::max)(dx, dy);
+    Add(state.geometry_checks, static_cast<std::size_t>(samples) + 1,
+        state.options.limits.max_geometry_checks, "coco.polygon_samples");
+    CheckStop(state.stop);
+    if (samples == 0) continue;
+    const bool reversed = horizontal ? begin.x > end.x : begin.y > end.y;
+    if (reversed) std::swap(begin, end);
+    const double slope = static_cast<double>(horizontal ? end.y - begin.y : end.x - begin.x) /
+                         static_cast<double>(samples);
+    for (std::int64_t index = 0; index <= samples; ++index) {
+      if ((index & 1023) == 0) CheckStop(state.stop);
+      const auto step = reversed ? samples - index : index;
+      if (horizontal)
+        sample({begin.x + step, static_cast<std::int64_t>(begin.y + slope * step + .5)});
+      else
+        sample({static_cast<std::int64_t>(begin.x + slope * step + .5), begin.y + step});
+    }
+  }
+  std::sort(crossings.begin(), crossings.end());
+  std::optional<std::uint64_t> start;
+  const auto append = [&](std::uint64_t begin, std::uint64_t end) {
+    if (begin >= end) return;
+    if (spans.size() >= state.options.limits.max_rle_runs)
+      Resource("coco.polygon_spans");
+    spans.emplace_back(begin, end);
+  };
+  for (std::size_t i = 0; i < crossings.size();) {
+    CheckStop(state.stop);
+    const auto offset = crossings[i];
+    const auto begin = i++;
+    while (i < crossings.size() && crossings[i] == offset) ++i;
+    if ((i - begin) % 2 == 0) continue;
+    if (start) {
+      append(*start, offset);
+      start.reset();
+    } else {
+      start = offset;
+    }
+  }
+  if (start) append(*start, static_cast<std::uint64_t>(image.width) * image.height);
+}
+
+ImageMaskRle EncodeCocoSpans(std::vector<MaskSpan>& spans,
+                             const VisionAnnotationRecord& image,
+                             ParseState& state) {
+  std::sort(spans.begin(), spans.end());
+  ImageMaskRle result{.width = image.width, .height = image.height};
+  const auto append = [&](std::uint64_t count) {
+    Add(state.runs, 1U, state.options.limits.max_rle_runs, "rle.runs");
+    result.counts.push_back(count);
+  };
+  std::uint64_t last = 0;
+  for (std::size_t i = 0; i < spans.size();) {
+    CheckStop(state.stop);
+    const auto begin = spans[i].first;
+    auto end = spans[i++].second;
+    while (i < spans.size() && spans[i].first <= end) {
+      CheckStop(state.stop);
+      end = (std::max)(end, spans[i++].second);
+    }
+    append(begin - last);
+    append(end - begin);
+    last = end;
+  }
+  const auto pixels = static_cast<std::uint64_t>(image.width) * image.height;
+  if (last < pixels) append(pixels - last);
+  return result;
+}
+
 void Segmentation(const Json& value, VisionObject& object,
                   const VisionAnnotationRecord& image, ParseState& state) {
   if (value.is_object()) {
@@ -132,6 +238,7 @@ void Segmentation(const Json& value, VisionObject& object,
     return;
   }
   Array(value);
+  std::vector<MaskSpan> spans;
   for (const auto& ring : value) {
     CheckStop(state.stop);
     Array(ring);
@@ -147,9 +254,15 @@ void Segmentation(const Json& value, VisionObject& object,
       if (points.empty() || points.back().x != point.x || points.back().y != point.y)
         points.push_back(point);
     }
-    ValidatePolygon(points, state);
-    object.polygons.push_back(std::move(points));
+    if (state.options.coco_polygon_rle) {
+      AppendCocoSpans(points, image, state, spans);
+    } else {
+      ValidatePolygon(points, state);
+      object.polygons.push_back(std::move(points));
+    }
   }
+  if (state.options.coco_polygon_rle && !value.empty())
+    object.rle = EncodeCocoSpans(spans, image, state);
 }
 
 }  // namespace

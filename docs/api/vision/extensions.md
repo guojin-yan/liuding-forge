@@ -84,7 +84,9 @@ $recipe | ConvertTo-Json -Depth 64 | Set-Content -LiteralPath mask-rcnn-finetune
 
 在 Windows/W7900 上，以同一份 COCO_V1 权重、80 类、COCO val2017 全部 5,000 张图和 pycocotools 2.0.11 评估。原生 640 方形得到框 AP 33.31%、掩码 AP 30.29%，800 方形得到 36.05%、32.61%。torchvision `0.29.0a0+rocm10.1.0` 默认缩放得到 37.89%、34.56%。三种配置的小目标掩码 AP 分别为 9.05%、11.37% 和 15.64%，Torch 保留显存峰值分别为 828、1,016 和 1,990 MiB。每种配置各运行一轮，使用独立的后端查找缓存。此结果覆盖固定权重的推理质量与单次资源测量，稳定吞吐和训练轨迹需要各自验证。
 
-`train` 与 `val` 读取 COCO 实例标注时接受有效多边形或 COCO RLE。解析多边形时会折叠连续重复坐标，原始顶点仍计入输入预算，自交、重叠和退化边界仍会报错。需要保留这类标注的 COCO 掩码语义时，可在独立标注副本中将 `segmentation` 按原图尺寸栅格化并存为 COCO RLE，保留图像、类别、框和 `iscrowd` 字段。评估记录应区分 `val` 的 `native.mask_ap.r101/v1` 与独立 pycocotools 的 COCO AP。
+`train` 与 `val` 读取 COCO 实例标注时接受有效多边形或 COCO RLE。默认多边形读取会折叠连续重复坐标，并拒绝自交、重叠和退化边界。可在实例分割配方的 `dataset` 或 `validation` 中设置 `"coco_polygon_rle": true`，按 COCO 栅格化规则将多边形转换为原图尺寸的列优先 RLE。已有 RLE 直接读取，坐标、框、面积、顶点和 RLE 预算仍受检查。采样点计入 `limits.max_geometry_checks`，生成的游程计入 `limits.max_rle_runs`。切换此选项会改变配方和数据身份，续训须保留原设置。`val` 报告 `native.mask_ap.r101/v1`，官方 COCO AP 使用独立评估器计算。
+
+原生掩码 `val` 对逐图的预测数 × 标注数 × 原图像素数使用 10 亿工作量上限。高密度标注可能触发该限制。评估完整 COCO val2017 可使用原图坐标预测和独立 COCO 评估器，沿用固定分数阈值与每图实例上限。
 
 配方默认要求确定性算法。原生 GPU ROIAlign 反向会拒绝此模式。在使用该算子的 GPU 构建上训练 Mask R-CNN 时，可显式设置 `"deterministic": false`，并在暂停和恢复时使用同一配方。检查点可恢复训练状态，独立运行的逐位训练轨迹仍未通过验证。ROCm 实训对照应记录 MIOpen 查找库的起始状态，同一卷积几何选用不同 solver 时可产生浮点差异。
 

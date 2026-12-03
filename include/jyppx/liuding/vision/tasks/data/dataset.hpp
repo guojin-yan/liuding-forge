@@ -58,6 +58,7 @@ struct DetectionDatasetOptions {
   bool coco_detection_boxes =
       false;  ///< Explicit COCO detect-only clipping,
               ///< empty-box filtering and mask omission.
+  bool coco_polygon_rle = false;  ///< COCO instance polygons as canonical RLE.
 };
 
 /** @brief Owns one canonical split and its resolved image root; no new target

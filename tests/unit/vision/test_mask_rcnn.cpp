@@ -13,6 +13,7 @@
 #include <torch/torch.h>
 
 #include <gtest/gtest.h>
+#include <filesystem>
 #include <sstream>
 
 namespace jyppx::liuding::vision::tests {
@@ -21,6 +22,22 @@ namespace r = models::rcnn;
 namespace t = tasks;
 namespace ref = mask_rcnn_reference;
 using I = std::int64_t;
+
+TEST(VisionMaskRcnn, CocoPolygonRleRoundTripBindsRecipeIdentity) {
+  const auto root = std::filesystem::current_path();
+  auto recipe = t::parse_recipe(
+      R"({"schema_version":2,"model":{"architecture":"mask_rcnn_resnet50_fpn","task":"segment","num_classes":2},"dataset":{"format":"coco","source":"instances.json","image_root":"images"}})",
+      root);
+  const auto original = t::recipe_identity(recipe);
+  recipe.training.coco_polygon_rle = true;
+  EXPECT_NE(t::recipe_identity(recipe), original);
+  const auto restored = t::parse_recipe(t::recipe_json(recipe), root);
+  EXPECT_TRUE(restored.training.coco_polygon_rle);
+  EXPECT_EQ(t::recipe_identity(restored), t::recipe_identity(recipe));
+  recipe.training.format = t::DetectionDatasetFormat::yolo;
+  EXPECT_THROW(t::check_recipe(recipe), InvalidArgument);
+}
+
 r::MaskRcnnOptions Small() {
   r::MaskRcnnOptions o;
   o.detector.num_classes = 2;

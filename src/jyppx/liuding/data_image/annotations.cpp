@@ -213,6 +213,10 @@ AnnotationIndex parse_annotations(std::string_view bytes,
         format != AnnotationFormat::coco_instances)
       throw InvalidArgument("COCO box-only policy requires instances format",
                             detail::Details("parse.options"));
+    if (options.coco_polygon_rle &&
+        (format != AnnotationFormat::coco_instances || options.coco_detection_boxes))
+      throw InvalidArgument("COCO polygon rasterization requires instances with masks",
+                            detail::Details("parse.options"));
     if (annotation_format_name(format) == "unknown" ||
         l.max_input_bytes == 0U || l.max_input_bytes > (1ULL << 30U) ||
         l.max_images == 0U || l.max_categories == 0U ||

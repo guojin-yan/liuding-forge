@@ -1376,6 +1376,7 @@ if(JYPPX_LIUDING_BUILD_DATA_IMAGE)
         third_party/licenses/yaml-cpp-0.9.0-LICENSE.txt
         third_party/licenses/stb_image-2.30-LICENSE.txt
         third_party/licenses/stb_image_write-1.16-LICENSE.txt
+        third_party/licenses/pycocotools-2.0.11-LICENSE.txt
         DESTINATION share/doc/jyppx/licenses COMPONENT licenses)
     if(JYPPX_LIUDING_DATA_IMAGE_TURBOJPEG)
         install(FILES third_party/licenses/libjpeg-turbo-3.1.2-LICENSE.md

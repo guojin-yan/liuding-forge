@@ -189,6 +189,9 @@ struct AnnotationReadOptions {
   ///< geometry validation remains the default for every dialect.
   YoloBounds yolo_bounds = YoloBounds::strict;
   ///< Interpretation of YOLO box boundaries before canonical clipping.
+  bool coco_polygon_rle = false;
+  ///< Rasterize COCO instance polygons with the COCO mask rule. Boundary
+  ///< samples count against max_geometry_checks and runs against max_rle_runs.
 };
 
 /** @brief Fully owned index that can be read concurrently without mutation. */

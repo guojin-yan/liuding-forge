@@ -364,6 +364,27 @@
       "support_status": "development-candidate"
     },
     {
+      "id": "pycocotools-mask-boundary-reference",
+      "scope": "data-image-coco-polygon-rasterization",
+      "version": "2.0.11",
+      "source": {
+        "type": "source-archive",
+        "url": "https://files.pythonhosted.org/packages/a2/df/32354b5dda963ffdfc8f75c9acf8828ef7890723a4ed57bb3ff2dc1d6f7e/pycocotools-2.0.11.tar.gz",
+        "cache_file": null
+      },
+      "integrity": {
+        "status": "verified",
+        "sha256": "34254d76da85576fcaf5c1f3aa9aae16b8cb15418334ba4283b800796bd1993d"
+      },
+      "license": {
+        "spdx": ["BSD-2-Clause"],
+        "third_party_notice_audit": "recorded"
+      },
+      "platforms": ["windows", "linux"],
+      "linkage": "static-private-implementation",
+      "support_status": "development-candidate"
+    },
+    {
       "id": "onnxruntime-windows-x64",
       "scope": "optional-onnx-runtime",
       "version": "1.23.2",

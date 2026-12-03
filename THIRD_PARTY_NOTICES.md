@@ -240,3 +240,7 @@ Linux 使用调用者显式选择的共享系统 libcurl >= 7.81.0 SDK，适用 
 当前 Linux OTLP 发送路径显式设置 `CURLAUTH_NONE`、忽略 netrc、关闭代理和重定向，每次请求独立创建并释放 easy/multi 句柄，不提供凭据输入或连接共享接口。对 [CVE-2026-19931](https://curl.se/docs/CVE-2026-19931.html) 的审查须限定这个调用路径；无认证和请求隔离不能推导所选系统 libcurl、MNIST 下载路径或其他调用者已完成安全资格。
 
 视觉扩展模型、任务和序列算法的参考 revision、选读源码摘要与原始许可证见 [EXTENSION_SOURCE_INVENTORY.json](third_party/licenses/EXTENSION_SOURCE_INVENTORY.json) 和 [MODEL_PROVENANCE.md](third_party/licenses/MODEL_PROVENANCE.md)。这些是原生开发预览的来源记录；官方权重、数值对应和再分发适用性分别登记。
+
+## COCO mask rasterization
+
+The optional COCO polygon reader adapts the boundary sampling rule from `common/maskApi.c` in the pycocotools 2.0.11 source archive. The archive SHA-256 is `34254d76da85576fcaf5c1f3aa9aae16b8cb15418334ba4283b800796bd1993d` and the source SHA-256 is `ded52c82e46611b8962837e949d522e9486bcbce44c45a6cad7052e447ad8301`. The C++ reader has no Python or external COCO runtime dependency. The BSD-2-Clause notice is shipped with the data-image component. [License](third_party/licenses/pycocotools-2.0.11-LICENSE.txt) · [Source distribution](https://pypi.org/project/pycocotools/2.0.11/#files)

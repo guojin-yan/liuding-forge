@@ -248,6 +248,11 @@ DetectionDatasetImport read_detection_dataset(
        options.task != DatasetAnnotationTask::detect))
     throw InvalidArgument("COCO box-only policy requires COCO detection");
   read.coco_detection_boxes = options.coco_detection_boxes;
+  if (options.coco_polygon_rle &&
+      (options.format != DetectionDatasetFormat::coco ||
+       options.task != DatasetAnnotationTask::instance_segment))
+    throw InvalidArgument("COCO polygon rasterization requires COCO instance segmentation");
+  read.coco_polygon_rle = options.coco_polygon_rle;
   if (static_cast<unsigned>(options.task) > 3)
     throw InvalidArgument("Unknown annotation task dialect");
   if (options.format == DetectionDatasetFormat::coco) {
@@ -452,6 +457,8 @@ DetectionDatasetImport read_detection_dataset(
   if (options.coco_detection_boxes)
     result.metadata_identity =
         Digest(state.identity + "\ncoco-detection-boxes/v1");
+  if (options.coco_polygon_rle)
+    result.metadata_identity = Digest(state.identity + "\ncoco-polygon-rle/v1");
   if (options.format != DetectionDatasetFormat::coco)
     result.annotations.source_sha256 = result.metadata_identity;
   CheckStop(stop);

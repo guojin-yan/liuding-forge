@@ -101,6 +101,53 @@ TEST(ImageAnnotationTest, CocoDropsOnlyConsecutiveIdenticalPolygonVertices) {
                  jyppx::liuding::SerializationError);
 }
 
+TEST(ImageAnnotationTest, CocoPolygonRleMatchesFixedReference) {
+  const auto document = [](std::string_view polygons) {
+    return std::string(R"({"images":[{"id":1,"file_name":"a.jpg","width":8,"height":8}],"categories":[{"id":1,"name":"cat"}],"annotations":[{"id":1,"image_id":1,"category_id":1,"bbox":[0,0,8,8],"segmentation":)") +
+           std::string(polygons) + "}]}";
+  };
+  struct Fixture {
+    std::string_view polygons;
+    std::vector<std::uint64_t> counts;
+  };
+  // Canonical column-major runs from pycocotools 2.0.11.
+  const std::array cases{
+      Fixture{"[[0,0,7,7,0,7,7,0]]", {6,1,1,1,4,2,1,2,2,3,1,7,1,2,2,3,1,1,4,2,7,1,9}},
+      Fixture{"[[1,1,6,1,6,6,1,6],[3,3,8,3,8,8,3,8]]", {9,5,3,5,3,7,1,7,1,7,3,5,3,5}},
+      Fixture{"[[0,0,8,0,8,8,0,8]]", {0,64}},
+      Fixture{"[[1.02,1,1.05,1,6.5,1.4,1.3,6.1]]", {9,5,3,4,4,3,5,2,6,1,22}},
+      Fixture{"[[1,1,3,3,6,6]]", {64}},
+  };
+  AnnotationReadOptions options;
+  options.coco_polygon_rle = true;
+  for (const auto& fixture : cases) {
+    const auto result = parse_annotations(document(fixture.polygons),
+                                          AnnotationFormat::coco_instances, options);
+    const auto& object = result.images[0].objects[0];
+    EXPECT_TRUE(object.polygons.empty());
+    ASSERT_TRUE(object.rle);
+    EXPECT_EQ(object.rle->width, 8U);
+    EXPECT_EQ(object.rle->height, 8U);
+    EXPECT_EQ(object.rle->counts, fixture.counts) << fixture.polygons;
+  }
+  EXPECT_THROW(parse_annotations(document(cases.front().polygons),
+                                 AnnotationFormat::coco_instances),
+               jyppx::liuding::SerializationError);
+  options.limits.max_geometry_checks = 1;
+  EXPECT_THROW(parse_annotations(document(cases.front().polygons),
+                                 AnnotationFormat::coco_instances, options),
+               jyppx::liuding::ResourceExhausted);
+  options.limits.max_geometry_checks = 1'000;
+  options.limits.max_rle_runs = 1;
+  EXPECT_THROW(parse_annotations(document(cases.front().polygons),
+                                 AnnotationFormat::coco_instances, options),
+               jyppx::liuding::ResourceExhausted);
+  options.coco_detection_boxes = true;
+  EXPECT_THROW(parse_annotations(document(cases.front().polygons),
+                                 AnnotationFormat::coco_instances, options),
+               jyppx::liuding::InvalidArgument);
+}
+
 TEST(ImageAnnotationTest, CocoRejectsDuplicateAndDanglingIdentities) {
   EXPECT_THROW(parse_annotations(
                    Replace(kCoco, "\"category_id\":3", "\"category_id\":7"),
