@@ -57,6 +57,25 @@ liuding-forge-vision convert-weights --profile torchvision-mask-rcnn-coco-v1 --s
 liuding-forge-vision predict --recipe mask-rcnn.json --weights mask-rcnn-coco80.safetensors --sha256 OUTPUT_SHA256 --source image.jpg --output prediction
 ```
 
+使用 COCO_V1 权重在小批量数据上微调时，可用 `initialization.freeze_prefixes` 保留 ResNet50 骨干的预训练 BatchNorm 仿射参数、运行均值、方差和计数器，其余层仍参与训练。下面从已配置预训练权重的配方生成包含全部 53 个 BatchNorm 模块的微调配方。暂停恢复时继续使用生成的同一份配方。
+
+```powershell
+$recipe = Get-Content -LiteralPath mask-rcnn.json -Raw | ConvertFrom-Json -AsHashtable
+$blocksPerStage = @(3, 4, 6, 3)
+$batchNormPrefixes = @(
+    'detector.backbone.bn1'
+    for ($stage = 1; $stage -le $blocksPerStage.Count; $stage++) {
+        for ($block = 0; $block -lt $blocksPerStage[$stage - 1]; $block++) {
+            $prefix = "detector.backbone.layer$stage.$block"
+            foreach ($norm in 'bn1', 'bn2', 'bn3') { "$prefix.$norm" }
+            if ($block -eq 0) { "$prefix.downsample.1" }
+        }
+    }
+)
+$recipe.initialization.freeze_prefixes = $batchNormPrefixes
+$recipe | ConvertTo-Json -Depth 64 | Set-Content -LiteralPath mask-rcnn-finetune.json -Encoding utf8
+```
+
 直接 C++ API 为 `<jyppx/liuding/vision/models/rcnn/mask_rcnn.hpp>` 和 `<jyppx/liuding/vision/tasks/mask_rcnn.hpp>`。`MaskRcnnOptions` 分别限制 mask ROI 数、每个 head 中间张量的元素量；`MaskRcnnTaskOptions` 约束目标/输出及自适应采样工作量。默认各元素/采样额度为 67,108,864，ROI 上限为 4,096；这些额度不是整个 allocator 或进程峰值上限。目标投影是无梯度的 CPU FP32 自适应 ROIAlign，会回读设备上的目标；原始输出保留四级 FPN 图直到调用方释放，不作跨批缓存。
 
 该模型独立绑定 `native-resnet50-fpn-mask-rcnn/v1` 身份，继续使用原生 Faster R-CNN 骨干、RPN、采样、损失和图像变换。与 torchvision 默认配方比较时须固定输入几何和类别顺序，训练轨迹、完整 COCO AP 和资源表现需单独验证。续训须保留相同模型/类别、完整优化器、RNG、数据和配方身份。ONNX/bundle 导出当前明确拒绝。
