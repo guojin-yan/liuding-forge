@@ -32,6 +32,8 @@ OcrOptions verify_options(const OcrOptions& options) {
       !(options.unclip_ratio > 0 && options.unclip_ratio <= 10) ||
       options.max_candidates == 0 || options.max_candidates > 3000 ||
       options.recognition_batch_size == 0 || options.recognition_batch_size > 64 ||
+      (options.detection_resize != OcrDetectionResize::long_side_limit &&
+       options.detection_resize != OcrDetectionResize::paddle_short_side) ||
       (options.granularity != OcrOutputGranularity::line &&
        options.granularity != OcrOutputGranularity::word)) {
     throw InvalidArgument("Invalid PP-OCRv6 pipeline options");
@@ -68,8 +70,28 @@ Tensor prepare_detection(const cv::Mat& bgr, cv::Size canvas) {
   return (float_chw(resized) - mean) / stddev;
 }
 
-cv::Size detection_canvas(const cv::Mat& bgr, int long_side) {
-  const auto ratio = std::min(1.0, static_cast<double>(long_side) /
+cv::Size detection_canvas(const cv::Mat& bgr, const OcrOptions& options) {
+  if (options.detection_resize == OcrDetectionResize::paddle_short_side) {
+    constexpr int max_side = 4000;
+    const auto scale = std::max(1.0, 736.0 / std::min(bgr.rows, bgr.cols));
+    auto height = static_cast<int>(bgr.rows * scale);
+    auto width = static_cast<int>(bgr.cols * scale);
+    const auto longest = std::max(height, width);
+    if (longest > max_side) {
+      const auto cap = static_cast<double>(max_side) / longest;
+      height = static_cast<int>(height * cap);
+      width = static_cast<int>(width * cap);
+    }
+    const auto align = [](int extent) {
+      // Paddle's Python round rounds ties to even.
+      const auto blocks = extent / 32;
+      const auto remainder = extent % 32;
+      return 32 * std::max(1, blocks + (remainder > 16 ||
+                                       (remainder == 16 && blocks % 2 != 0)));
+    };
+    return {align(width), align(height)};
+  }
+  const auto ratio = std::min(1.0, static_cast<double>(options.detection_long_side) /
                                       std::max(bgr.rows, bgr.cols));
   const auto align = [ratio](int extent) {
     return std::clamp(static_cast<int>(std::nearbyint(extent * ratio / 32.0)) * 32,
@@ -436,8 +458,14 @@ std::vector<OcrLine> PpOcrV6TinyPipeline::recognize(const Tensor& rgb_image) {
   const auto source = rgb_image.contiguous();
   cv::Mat bgr;
   cv::cvtColor(rgb_view(source), bgr, cv::COLOR_RGB2BGR);
+  auto detection_image = bgr;
+  if (options_.detection_resize == OcrDetectionResize::paddle_short_side &&
+      bgr.rows + bgr.cols < 64) {
+    cv::copyMakeBorder(bgr, detection_image, 0, std::max(0, 32 - bgr.rows), 0,
+                       std::max(0, 32 - bgr.cols), cv::BORDER_CONSTANT);
+  }
   const auto input = prepare_detection(
-      bgr, detection_canvas(bgr, options_.detection_long_side)).unsqueeze(0).to(device_);
+      detection_image, detection_canvas(detection_image, options_)).unsqueeze(0).to(device_);
   const auto shrink = std::visit([&](auto& model) {
     if constexpr (std::is_same_v<std::decay_t<decltype(model)>, PpOcrV6TinyDet>)
       return model->forward(input);

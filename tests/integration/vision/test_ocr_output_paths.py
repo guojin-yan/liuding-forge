@@ -62,6 +62,11 @@ def main():
                            "--granularity", "character", "--output", "granularity.json")
             assert response.returncode != 0 and "OCR granularity must be line or word" in response.stdout
             assert not (root / "granularity.json").exists()
+            response = run(command, source, "0.png", "--dictionary", "dict.txt",
+                           "--det-weights", "init.pdparams", "--rec-weights", "init.pdparams",
+                           "--det-resize", "stretch", "--output", "resize.json")
+            assert response.returncode != 0 and "OCR det-resize must be long-side or paddle-short-side" in response.stdout
+            assert not (root / "resize.json").exists()
         training = ["ocr-train", "--checkpoint", "rejected.checkpoint", "--steps", "1"]
         validation = ["ocr-val", "--checkpoint", "valid.checkpoint"]
 

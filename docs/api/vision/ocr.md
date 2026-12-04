@@ -12,6 +12,8 @@ liuding-forge-vision ocr --source page.png --det-weights det/inference.pdiparams
 
 `ocr` 和 `ocr-eval` 支持 `--granularity word`，C++ 对应 `OcrOptions::granularity = OcrOutputGranularity::word`。默认 `line` 维持行级输出。词级模式使用同一次 CTC 前向中置信度至少 0.5 的内嵌 ASCII 空格切分横向裁片，并把估计的词框投回原图。单个区域最多拆为 16 个词。没有可靠边界、旋转过或几何无效的区域继续按整行返回。成功拆出的词继承原框的检测分数，识别分数按各词保留的 CTC 步计算。CLI 词级结果额外包含 `"granularity":"word"`，其 `lines` 数组仍使用原字段。
 
+`ocr` 和 `ocr-eval` 可显式指定 `--det-resize paddle-short-side`，使用 PaddleOCR v3.7.0 检测预处理的短边规则。先将不足 736 像素的短边按比例放大，再将过长的长边限制到 4000 像素，最后将高宽取整到 32 的倍数。C++ 对应 `OcrOptions::detection_resize = OcrDetectionResize::paddle_short_side`，该模式使用固定的 736 和 4000。CLI 结果会记录 `"det_resize":"paddle-short-side"`。默认 `long-side` 使用长边上限 960，通常需要更少显存。
+
 整图流水线对 DB 最小外接矩形做连续扩张，随后将顶点舍入到原图像素。与使用整数多边形偏移的 PaddleOCR DB 后处理对照时，应分别比较解码后的像素、检测概率图和裁切框。JPEG 解码差异可能改变临界框的取舍，裁切框的像素级差异也可能改变转写。
 
 复现整图差异时可向 C++ 接口提供解码后的 RGB 像素，并用同一份像素转成 BGR 作为 PaddleOCR 预处理的输入。检测使用同一画布，识别对照再固定四边形和裁片宽度。独立检测命令 `ocr-val` 使用配方的固定高宽。`ocr-eval` 按原图比例将长边限制为默认的 960 像素，再将画布两边取整至 32 的倍数。报告检测或整图指标时应注明画布设置。

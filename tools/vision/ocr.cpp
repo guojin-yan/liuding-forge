@@ -672,7 +672,7 @@ o::PpOcrV6TinyPipeline load_pipeline(
     const fs::path& detector_weights, const fs::path& detector_checkpoint,
     const fs::path& recognizer_weights, const fs::path& recognizer_checkpoint,
     const fs::path& dictionary, const std::string& device_name,
-    bool split_words = false) {
+    bool split_words = false, bool paddle_short_side = false) {
   const Device device(device_name);
   if (!device.is_cpu() && !device.is_cuda())
     throw j::InvalidArgument("OCR device must be CPU or CUDA/HIP");
@@ -682,6 +682,8 @@ o::PpOcrV6TinyPipeline load_pipeline(
   const auto chars = read(dictionary, kMetadataBytes);
   o::OcrOptions options;
   if (split_words) options.granularity = o::OcrOutputGranularity::word;
+  if (paddle_short_side)
+    options.detection_resize = o::OcrDetectionResize::paddle_short_side;
   return o::PpOcrV6TinyPipeline(std::move(detector), std::move(recognizer),
                                 bytes(chars), device, options);
 }
@@ -786,10 +788,12 @@ Json predict(const fs::path& source, const fs::path& detector_weights,
              const fs::path& detector_checkpoint,
              const fs::path& recognizer_weights,
              const fs::path& recognizer_checkpoint, const fs::path& dictionary,
-             const std::string& device_name, bool split_words) {
+             const std::string& device_name, bool split_words,
+             bool paddle_short_side) {
   auto pipeline = load_pipeline(detector_weights, detector_checkpoint,
                                 recognizer_weights, recognizer_checkpoint,
-                                dictionary, device_name, split_words);
+                                dictionary, device_name, split_words,
+                                paddle_short_side);
   auto lines = Json::array();
   for (const auto& line :
        pipeline.recognize(image(read(source, kImageBytes)))) {
@@ -803,6 +807,7 @@ Json predict(const fs::path& source, const fs::path& detector_weights,
   }
   Json result{{"schema_version", 1}, {"lines", std::move(lines)}};
   if (split_words) result["granularity"] = "word";
+  if (paddle_short_side) result["det_resize"] = "paddle-short-side";
   return result;
 }
 
@@ -810,11 +815,13 @@ Json evaluate_pages(
     const fs::path& manifest, const fs::path& detector_weights,
     const fs::path& detector_checkpoint, const fs::path& recognizer_weights,
     const fs::path& recognizer_checkpoint, const fs::path& dictionary,
-    const std::string& device, const fs::path& output, bool split_words) {
+    const std::string& device, const fs::path& output, bool split_words,
+    bool paddle_short_side) {
   const auto data = load_dataset(manifest, ManifestKind::pages, output);
   auto pipeline = load_pipeline(detector_weights, detector_checkpoint,
                                 recognizer_weights, recognizer_checkpoint,
-                                dictionary, device, split_words);
+                                dictionary, device, split_words,
+                                paddle_short_side);
   DetectionMetrics metrics;
   std::uint64_t exact = 0;
   for (const auto& page : data.entries) {
@@ -835,6 +842,7 @@ Json evaluate_pages(
           {"end_to_end", metrics.scores(exact)},
           {"transcription_exact_match_on_localized", ratio(exact, metrics.matched)}};
   if (split_words) result["granularity"] = "word";
+  if (paddle_short_side) result["det_resize"] = "paddle-short-side";
   return result;
 }
 

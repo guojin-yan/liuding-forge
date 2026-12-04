@@ -268,9 +268,11 @@ int Run(const std::vector<std::string>& argv) {
            "--sha256 HASH [--output mapping.json]\n"
 #ifdef JYPPX_VISION_CLI_OCR
            "  ocr --source image.jpg --dictionary dict.txt --det-weights det.pdiparams "
-           "--rec-weights rec.pdiparams|rec.pdparams [--device cpu --granularity line|word --output result.json]\n"
+           "--rec-weights rec.pdiparams|rec.pdparams [--device cpu --granularity line|word "
+           "--det-resize long-side|paddle-short-side --output result.json]\n"
            "  ocr-eval --manifest pages.json --dictionary dict.txt --det-weights det.pdiparams "
-           "--rec-weights rec.pdiparams|rec.pdparams [--device cpu --granularity line|word --output metrics.json]\n"
+           "--rec-weights rec.pdiparams|rec.pdparams [--device cpu --granularity line|word "
+           "--det-resize long-side|paddle-short-side --output metrics.json]\n"
            "  ocr-train --recipe ocr.json --checkpoint last.checkpoint "
            "[--resume previous.checkpoint | --init-weights recognition.pdparams] "
            "[--steps N --output metrics.json]\n"
@@ -292,12 +294,16 @@ int Run(const std::vector<std::string>& argv) {
     const auto recognizer_checkpoint = Path(args.take("rec-checkpoint"));
     const auto device = args.take("device", "cpu");
     const auto granularity = args.take("granularity", "line");
+    const auto det_resize = args.take("det-resize", "long-side");
     const auto output = args.take("output");
     args.check();
     if (granularity != "line" && granularity != "word") {
       throw j::InvalidArgument("OCR granularity must be line or word");
     }
     const bool split_words = granularity == "word";
+    if (det_resize != "long-side" && det_resize != "paddle-short-side")
+      throw j::InvalidArgument("OCR det-resize must be long-side or paddle-short-side");
+    const bool paddle_short_side = det_resize == "paddle-short-side";
     if (detector_weights.empty() == detector_checkpoint.empty() ||
         recognizer_weights.empty() == recognizer_checkpoint.empty()) {
       throw j::InvalidArgument("Select exactly one weights file or checkpoint for each OCR network");
@@ -308,10 +314,11 @@ int Run(const std::vector<std::string>& argv) {
     const auto result = evaluate
         ? vision_ocr_cli::evaluate_pages(source, detector_weights, detector_checkpoint,
                                          recognizer_weights, recognizer_checkpoint,
-                                         dictionary, device, Path(output), split_words)
+                                         dictionary, device, Path(output), split_words,
+                                         paddle_short_side)
         : vision_ocr_cli::predict(source, detector_weights, detector_checkpoint,
                                    recognizer_weights, recognizer_checkpoint, dictionary, device,
-                                   split_words);
+                                   split_words, paddle_short_side);
     Emit(result.dump(2), output);
     return 0;
   }

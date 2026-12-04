@@ -51,6 +51,7 @@ Tensor prepare_ocr_line(const Tensor& rgb_line, int canvas_width = 320,
 Tensor prepare_ocr_detection(const Tensor& rgb_image, int height, int width);
 
 enum class OcrOutputGranularity { line, word };
+enum class OcrDetectionResize { long_side_limit, paddle_short_side };
 
 struct OcrOptions {
   int detection_long_side = 960;
@@ -61,6 +62,7 @@ struct OcrOptions {
   std::size_t recognition_batch_size = 8;
   double minimum_recognition_score = 0.0;
   OcrOutputGranularity granularity = OcrOutputGranularity::line;
+  OcrDetectionResize detection_resize = OcrDetectionResize::long_side_limit;
 };
 
 /** @brief Runs DB postprocessing in the original image coordinate system. */
