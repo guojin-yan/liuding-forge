@@ -117,6 +117,134 @@ struct Modes {
 void Move(image::ImageBatch& batch, const Device& device) {
   batch = detail::transfer_task_batch(batch, device);
 }
+ProfiledPrediction PredictMaskRcnnAspect(
+    TaskBinding& binding, std::span<const image::VisionSample> samples,
+    const RecipeSpec& recipe, std::size_t warmup, bool restore,
+    std::stop_token stop) {
+  if (binding.capability.architecture != "mask_rcnn_resnet50_fpn" ||
+      recipe.model.architecture != binding.capability.architecture ||
+      !recipe.prediction.clip_boxes)
+    throw InvalidArgument(
+        "Aspect resize requires Mask R-CNN with clipped boxes");
+  const auto& limits = recipe.data.limits;
+  if (samples.size() > limits.max_samples)
+    throw ResourceExhausted("Mask R-CNN inference sample count exceeded");
+  const auto& mean = recipe.data.normalization_mean;
+  const auto& deviation = recipe.data.normalization_std;
+  if (mean.size() != deviation.size() || (!mean.empty() && mean.size() != 3))
+    throw InvalidArgument("Aspect resize normalization needs three RGB values");
+  for (std::size_t i = 0; i < mean.size(); ++i)
+    if (!std::isfinite(static_cast<float>(mean[i])) ||
+        !std::isfinite(static_cast<float>(deviation[i])) ||
+        static_cast<float>(deviation[i]) <= 0)
+      throw InvalidArgument("Invalid aspect resize normalization values");
+
+  const auto options =
+      torch::TensorOptions().dtype(torch::kFloat32).device(recipe.device);
+  Tensor center, scale;
+  if (!mean.empty()) {
+    center = torch::tensor(mean, options).view({3, 1, 1});
+    scale = torch::tensor(deviation, options).view({3, 1, 1});
+  }
+  const auto sync = [&] {
+    if (recipe.device.is_cuda())
+      torch::cuda::synchronize(recipe.device.index());
+  };
+  const auto elapsed = [](auto interval) {
+    return std::chrono::duration<double, std::milli>(interval).count();
+  };
+  ProfiledPrediction prediction;
+  prediction.results.reserve(samples.size());
+  prediction.timing.images = samples.size();
+  prediction.timing.warmup_iterations = warmup;
+  constexpr std::uint64_t rgb_bytes = 3 * sizeof(float);
+  auto remaining_pixels =
+      (std::min)(limits.max_pixels, limits.max_output_bytes / rgb_bytes);
+  sync();
+  for (const auto& sample : samples) {
+    if (stop.stop_requested()) throw Cancelled("Inference cancelled");
+    const auto start = std::chrono::steady_clock::now();
+    image::validate_pixels(sample.image, sample.pixels);
+    const auto source = sample.pixels.layout == image::ImageLayout::chw
+                            ? sample.image
+                            : sample.image.permute({2, 0, 1});
+    const I h = sample.height, w = sample.width;
+    if (sample.pixels.color != image::PixelColorModel::rgb ||
+        sample.pixels.range == image::PixelValueRange::unbounded ||
+        h < 1 || w < 1 || source.size(1) != h || source.size(2) != w)
+      throw InvalidArgument(
+          "Aspect resize requires RGB pixels with a declared intensity range "
+          "and extent");
+    const auto source_pixels = static_cast<std::uint64_t>(h) * w;
+    if (h > limits.max_dimension || w > limits.max_dimension ||
+        source_pixels > limits.max_pixels)
+      throw ResourceExhausted("Aspect resize source extent exceeded");
+    constexpr I alignment = 64;
+    const double factor =
+        (std::min)(800. / (std::min)(h, w), 1333. / (std::max)(h, w));
+    const I rh = (std::max)(I{1}, static_cast<I>(h * factor));
+    const I rw = (std::max)(I{1}, static_cast<I>(w * factor));
+    const I ph = (rh + alignment - 1) / alignment * alignment;
+    const I pw = (rw + alignment - 1) / alignment * alignment;
+    const auto canvas_pixels = static_cast<std::uint64_t>(ph * pw);
+    const auto working_pixels = source_pixels + rh * rw + canvas_pixels;
+    if (ph > limits.max_dimension || pw > limits.max_dimension ||
+        canvas_pixels > remaining_pixels ||
+        working_pixels > limits.max_working_bytes / rgb_bytes ||
+        sample.image_path.size() > limits.max_string_bytes)
+      throw ResourceExhausted("Aspect resize input or canvas budget exceeded");
+    remaining_pixels -= canvas_pixels;
+    const auto trace = sample.geometry.value_or(
+        image::GeometryTrace({sample.width, sample.height}));
+    if (trace.output_extent().height != h || trace.output_extent().width != w)
+      throw InvalidArgument("Aspect resize trace differs from source pixels");
+    const auto mapping =
+        trace.resized({static_cast<std::uint32_t>(rw), static_cast<std::uint32_t>(rh)});
+    nn::Invocation invocation;
+    {
+      auto pixels = source.to(options, /*non_blocking=*/false, /*copy=*/true);
+      if (sample.pixels.range == image::PixelValueRange::unsigned_full_scale)
+        pixels.div_(source.scalar_type() == torch::kUInt8 ? 255. : 65535.);
+      if (center.defined()) pixels.sub_(center).div_(scale);
+      auto resized = torch::upsample_bilinear2d(
+          pixels.unsqueeze(0), std::array<I, 2>{rh, rw}, false);
+      auto canvas = torch::constant_pad_nd(resized, {0, pw - rw, 0, ph - rh}, 0);
+      auto sizes =
+          torch::tensor({static_cast<float>(rh), static_cast<float>(rw)}, options)
+              .view({1, 2});
+      invocation.positional = {std::move(canvas), torch::empty({0, 6}, options),
+                               std::move(sizes)};
+    }
+    sync();
+    const auto prepared = std::chrono::steady_clock::now();
+    for (std::size_t i = 0; i < warmup; ++i) {
+      if (stop.stop_requested()) throw Cancelled("Inference warmup cancelled");
+      binding.model->invoke(invocation);
+    }
+    sync();
+    const auto ready = std::chrono::steady_clock::now();
+    auto raw = binding.model->invoke(invocation);
+    sync();
+    const auto executed = std::chrono::steady_clock::now();
+    auto decoded = binding.decode(raw.value, {ph, pw}, recipe.prediction);
+    if (decoded.size() != 1 || decoded[0].extent.width != rw ||
+        decoded[0].extent.height != rh)
+      throw InvalidArgument("Mask R-CNN result must use the effective image extent");
+    auto& result = decoded.front();
+    result.source_id = sample.image_path;
+    if (restore)
+      result = restore_result(result, mapping, recipe.prediction.max_mask_elements,
+                              recipe.prediction.clip_boxes);
+    prediction.results.push_back(std::move(result));
+    sync();
+    const auto finished = std::chrono::steady_clock::now();
+    prediction.timing.preprocess_ms += elapsed(prepared - start);
+    prediction.timing.warmup_ms += elapsed(ready - prepared);
+    prediction.timing.inference_ms += elapsed(executed - ready);
+    prediction.timing.postprocess_ms += elapsed(finished - executed);
+  }
+  return prediction;
+}
 void SameClasses(const std::vector<image::VisionCategory>& a,
                  const std::vector<image::VisionCategory>& b) {
   if (a.size() != b.size())
@@ -1047,6 +1175,8 @@ ProfiledPrediction predict_vision_profiled(
   if (samples.empty()) return {};
   torch::NoGradGuard guard;
   Modes modes(*binding.model);
+  if (recipe.mask_rcnn_aspect_resize)
+    return PredictMaskRcnnAspect(binding, samples, recipe, warmup, restore, stop);
   auto sync = [&]() {
     if (recipe.device.is_cuda())
       torch::cuda::synchronize(recipe.device.index());
@@ -1306,6 +1436,7 @@ std::string evaluate_vision(TaskBinding& binding,
               {"protocol", nullptr},
               {"map", nullptr},
               {"ap50", nullptr}};
+  if (r.mask_rcnn_aspect_resize) report["mask_rcnn_aspect_resize"] = true;
   if (boxes) {
     auto summary = boxes->summarize();
     report["protocol"] = "axis_aligned_box_ap.r101/v1";

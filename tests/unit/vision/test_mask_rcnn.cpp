@@ -10,6 +10,7 @@
 #include <jyppx/liuding/vision/tasks/mask_rcnn.hpp>
 #include <jyppx/liuding/vision/tasks/metrics.hpp>
 #include <jyppx/liuding/vision/tasks/workflow/binding.hpp>
+#include <jyppx/liuding/vision/tasks/workflow/suite.hpp>
 
 #include <torch/torch.h>
 
@@ -204,6 +205,94 @@ TEST(VisionMaskRcnn, CpuOfficialMaskHeadProjectionAdjointsAndSgd) {
 TEST(VisionMaskRcnn, CudaOfficialMaskHeadProjectionAdjointsAndSgd) {
   if (!torch::cuda::is_available()) GTEST_SKIP() << "No CUDA-compatible GPU";
   FixedReference(Device(torch::kCUDA, 0));
+}
+TEST(VisionMaskRcnn, AspectResizeUsesEffectiveExtentAndRestoresEachImage) {
+  namespace im = data::image;
+  const auto root = std::filesystem::current_path();
+  const auto base = t::parse_recipe(
+      R"({"schema_version":2,"model":{"architecture":"mask_rcnn_resnet50_fpn","task":"segment","num_classes":2},"dataset":{"format":"coco","source":"instances.json","image_root":"images"}})",
+      root);
+  auto recipe = base;
+  recipe.mask_rcnn_aspect_resize = true;
+  EXPECT_TRUE(t::parse_recipe(t::recipe_json(recipe), root).mask_rcnn_aspect_resize);
+  EXPECT_FALSE(t::parse_recipe(t::recipe_json(base), root).mask_rcnn_aspect_resize);
+  EXPECT_NE(t::recipe_identity(recipe), t::recipe_identity(base));
+  auto invalid = recipe;
+  invalid.prediction.clip_boxes = false;
+  EXPECT_THROW(t::check_recipe(invalid), InvalidArgument);
+
+  auto module = std::make_shared<torch::nn::Module>();
+  nn::InvocationSchema schema;
+  schema.positional = {ValueSchema::tensor(), ValueSchema::tensor(),
+                       ValueSchema::tensor()};
+  auto model = nn::adapt_module(
+      module,
+      nn::ModelInvoker([&](const nn::Invocation& invocation) {
+        EXPECT_FALSE(module->is_training());
+        const auto canvas = invocation.positional[0].toTensor();
+        const auto sizes = invocation.positional[2].toTensor();
+        const auto h = sizes[0][0].item<I>();
+        const auto w = sizes[0][1].item<I>();
+        EXPECT_EQ(canvas.sizes().vec(),
+                  (std::vector<I>{1, 3, (h + 63) / 64 * 64, (w + 63) / 64 * 64}));
+        EXPECT_EQ(invocation.positional[1].toTensor().numel(), 0);
+        EXPECT_FLOAT_EQ(canvas[0][0][0][0].item<float>(), 20.f / 255.f);
+        EXPECT_FLOAT_EQ(canvas[0][0][-1][-1].item<float>(), 0.f);
+        return sizes;
+      }),
+      schema, ValueSchema::tensor());
+  t::TaskBinding binding;
+  binding.capability.architecture = recipe.model.architecture;
+  binding.model = std::make_shared<nn::ModelAdapter>(std::move(model));
+  binding.decode = [](const c10::IValue& value, auto canvas, const auto&) {
+    const auto sizes = value.toTensor();
+    const auto h = sizes[0][0].item<I>();
+    const auto w = sizes[0][1].item<I>();
+    EXPECT_EQ((std::array<I, 2>{(h + 63) / 64 * 64, (w + 63) / 64 * 64}), canvas);
+    t::ImageResult result;
+    result.task = t::TaskKind::instance_segment;
+    result.extent = {static_cast<std::uint32_t>(w), static_cast<std::uint32_t>(h)};
+    result.boxes = torch::tensor({{0.f, 0.f, static_cast<float>(w),
+                                   static_cast<float>(h)}});
+    result.scores = torch::ones({1});
+    result.classes = torch::zeros({1}, torch::kInt64);
+    result.anchor_indices = torch::zeros({1}, torch::kInt64);
+    result.masks = torch::ones({1, h, w}, torch::kBool);
+    return std::vector<t::ImageResult>{std::move(result)};
+  };
+  std::array<im::VisionSample, 2> samples;
+  samples[0].width = 200;
+  samples[0].height = 100;
+  samples[0].image_path = "landscape";
+  samples[0].image = torch::full({3, 100, 200}, 20, torch::kUInt8);
+  samples[1].width = 80;
+  samples[1].height = 100;
+  samples[1].image_path = "portrait";
+  samples[1].image = torch::full({100, 80, 3}, 20, torch::kUInt8);
+  samples[1].pixels.layout = im::ImageLayout::hwc;
+  const auto result = t::predict_vision_profiled(binding, samples, recipe, 1);
+  EXPECT_TRUE(module->is_training());
+  ASSERT_EQ(result.results.size(), samples.size());
+  EXPECT_EQ(result.timing.images, 2);
+  EXPECT_EQ(result.timing.warmup_iterations, 1);
+  for (std::size_t i = 0; i < samples.size(); ++i) {
+    const auto& output = result.results[i];
+    EXPECT_EQ(output.source_id, samples[i].image_path);
+    EXPECT_EQ(output.extent.width, samples[i].width);
+    EXPECT_EQ(output.extent.height, samples[i].height);
+    EXPECT_EQ(output.masks.sizes().vec(),
+              (std::vector<I>{1, samples[i].height, samples[i].width}));
+    EXPECT_TRUE(output.masks.all().item<bool>());
+  }
+  const auto raw = t::predict_vision(binding, samples, recipe, false);
+  EXPECT_EQ(raw[0].extent.width, 1333);
+  EXPECT_EQ(raw[0].extent.height, 666);
+  EXPECT_EQ(raw[1].extent.width, 800);
+  EXPECT_EQ(raw[1].extent.height, 1000);
+  recipe.data.limits.max_pixels = 1'000'000;
+  EXPECT_THROW(t::predict_vision(binding, samples, recipe), ResourceExhausted);
+  recipe.data.limits.max_pixels = 100'000;
+  EXPECT_THROW(t::predict_vision(binding, samples, recipe), ResourceExhausted);
 }
 TEST(VisionMaskRcnn, BooleanMaskRestorationMatchesFloatSampling) {
   namespace im = data::image;

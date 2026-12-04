@@ -159,6 +159,8 @@ struct RecipeSpec {
   ///< RT-DETR stretch: one batched forward, no loss, bbox AP maxDet100.
   bool yolo_detection_validation = false;
   ///< YOLO26 COCO detection: reuse batched loss predictions for bbox AP/AR.
+  bool mask_rcnn_aspect_resize = false;
+  ///< Standalone prediction/evaluation: 800 short edge, 1333 long-edge cap.
   bool tensorboard =
       false;  ///< Optional native event output for each run segment.
   bool diagnostics =

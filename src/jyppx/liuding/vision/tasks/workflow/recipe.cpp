@@ -257,6 +257,7 @@ RecipeSpec parse_recipe(std::string_view text,
            "full_validation_metrics",
            "rtdetr_inference_validation",
            "yolo_detection_validation",
+           "mask_rcnn_aspect_resize",
            "selection_metric",
            "selection_maximize",
            "tensorboard",
@@ -891,6 +892,10 @@ RecipeSpec parse_recipe(std::string_view text,
   }
   if (j.contains("prediction")) Results(j["prediction"], r.prediction);
   if (j.contains("evaluation")) Results(j["evaluation"], r.evaluation);
+  if (j.contains("mask_rcnn_aspect_resize") &&
+      !j["mask_rcnn_aspect_resize"].is_boolean())
+    throw InvalidArgument("mask_rcnn_aspect_resize must be boolean");
+  r.mask_rcnn_aspect_resize = j.value("mask_rcnn_aspect_resize", false);
   r.data.num_classes = r.model.num_classes;
   r.data.augmentation.seed = r.seed;
   r.data.classification.enabled = r.model.task == TaskKind::classify;
@@ -898,6 +903,11 @@ RecipeSpec parse_recipe(std::string_view text,
   return r;
 }
 void check_recipe(const RecipeSpec& r) {
+  if (r.mask_rcnn_aspect_resize &&
+      (r.model.architecture != "mask_rcnn_resnet50_fpn" ||
+       !r.prediction.clip_boxes || !r.evaluation.clip_boxes))
+    throw InvalidArgument(
+        "Aspect resize requires Mask R-CNN with clipped boxes");
   if (r.model.architecture == "mask_rcnn_resnet50_fpn" &&
       (r.schema_version < 2 || r.model.task != TaskKind::instance_segment ||
        r.precision != training::PrecisionMode::full))
@@ -1487,6 +1497,7 @@ std::string recipe_json(const RecipeSpec& r) {
       {"save_interval_epochs", r.save_interval_epochs},
       {"prediction", ResultJson(r.prediction)},
       {"evaluation", ResultJson(r.evaluation)}};
+  if (r.mask_rcnn_aspect_resize) j["mask_rcnn_aspect_resize"] = true;
   for (const auto& rule : r.initialization.learning_rates)
     j["initialization"]["learning_rates"].push_back(
         {{"prefix", rule.prefix}, {"multiplier", rule.multiplier}});

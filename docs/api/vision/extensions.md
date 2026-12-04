@@ -82,7 +82,11 @@ $recipe | ConvertTo-Json -Depth 64 | Set-Content -LiteralPath mask-rcnn-finetune
 
 推理配方的 `image_size` 决定原生方形画布，示例值为 `640`。可以为同一份 COCO_V1 权重另建 `image_size: 800` 的推理配方，在自己的验证集上衡量小目标召回、掩码 AP 和显存。torchvision COCO_V1 默认按比例缩放，短边目标为 800、长边上限为 1333。比较这两种图像变换时，使用同一图像清单、原图坐标标注和 COCO 评估器，并在原生预测配置中设定 `confidence: 0.05`、`nms_iou: 0.5` 和 `max_detections: 100`。
 
+在 Mask R-CNN 配方顶层设置 `"mask_rcnn_aspect_resize": true`，可让 `predict`、`val` 与训练中的完整预测指标使用比例缩放。输入按短边 800、长边上限 1333 缩放，右下以归一化零补齐到 64 的倍数，框按补齐前尺寸裁剪，掩码回贴原图。多图调用逐图处理。C++ 入口支持 CHW 或 HWC 的 RGB 输入，像素范围须声明为整数满量程或浮点单位区间。选项须与裁剪框同时启用，评估报告会记录选项。训练及计算验证损失时继续使用 `image_size` 指定的训练画布。
+
 在 Windows/W7900 上，以同一份 COCO_V1 权重、80 类、COCO val2017 全部 5,000 张图和 pycocotools 2.0.11 评估。原生 640 方形得到框 AP 33.31%、掩码 AP 30.29%，800 方形得到 36.05%、32.61%。torchvision `0.29.0a0+rocm10.1.0` 默认缩放得到 37.89%、34.56%。三种配置的小目标掩码 AP 分别为 9.05%、11.37% 和 15.64%，Torch 保留显存峰值分别为 828、1,016 和 1,990 MiB。每种配置各运行一轮，使用独立的后端查找缓存。此结果覆盖固定权重的推理质量与单次资源测量，稳定吞吐和训练轨迹需要各自验证。
+
+使用比例缩放和 `TORCH_BLAS_PREFER_HIPBLASLT=1` 复测相同的 5,000 图，独立 COCO 评估得到框 AP 37.86%、掩码 AP 34.79%、小目标掩码 AP 15.96%。固定的 512 图子集跨进程重复时，框、分数、类别和掩码逐值一致。该环境变量为本次 W7900 推理复现配置。比例缩放本身不设置 BLAS 后端。
 
 `train` 与 `val` 读取 COCO 实例标注时接受有效多边形或 COCO RLE。默认多边形读取会折叠连续重复坐标，并拒绝自交、重叠和退化边界。可在实例分割配方的 `dataset` 或 `validation` 中设置 `"coco_polygon_rle": true`，按 COCO 栅格化规则将多边形转换为原图尺寸的列优先 RLE。已有 RLE 直接读取，坐标、框、面积、顶点和 RLE 预算仍受检查。采样点计入 `limits.max_geometry_checks`，生成的游程计入 `limits.max_rle_runs`。切换此选项会改变配方和数据身份，续训须保留原设置。`val` 报告 `native.mask_ap.r101/v1`，官方 COCO AP 使用独立评估器计算。
 
