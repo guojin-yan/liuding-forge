@@ -533,21 +533,23 @@ std::string result_json(const ImageResult& r, std::size_t max_bytes) {
     }
     if (r.masks.defined()) {
       std::vector<std::uint64_t> runs;
-      std::uint64_t length = 0;
-      bool foreground = false;
-      auto mask = r.masks[row].to(torch::kBool).contiguous();
-      auto pixels = mask.accessor<bool, 2>();
-      for (I x = 0; x < mask.size(1); ++x)
-        for (I y = 0; y < mask.size(0); ++y) {
-          if (pixels[y][x] == foreground)
-            ++length;
-          else {
-            runs.push_back(length);
-            length = 1;
-            foreground = !foreground;
-          }
+      const auto mask = r.masks[row].to(torch::kBool);
+      // COCO RLE follows columns. Search contiguous column data for transitions.
+      const auto columns = mask.transpose(0, 1).contiguous();
+      const auto pixels = columns.accessor<bool, 2>();
+      if (columns.numel() == 0) {
+        runs.push_back(0);
+      } else {
+        bool foreground = false;
+        const auto* first = pixels.data();
+        const auto* const end = first + columns.numel();
+        while (first != end) {
+          const auto* next = std::find(first, end, !foreground);
+          runs.push_back(static_cast<std::uint64_t>(next - first));
+          first = next;
+          foreground = !foreground;
         }
-      runs.push_back(length);
+      }
       instance["mask"] = {{"size", {mask.size(0), mask.size(1)}},
                           {"counts", runs},
                           {"order", "column_major"}};

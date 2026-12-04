@@ -17,6 +17,7 @@
 #include <gtest/gtest.h>
 #include <filesystem>
 #include <sstream>
+#include <string_view>
 
 namespace jyppx::liuding::vision::tests {
 namespace {
@@ -325,6 +326,22 @@ TEST(VisionMaskRcnn, BooleanMaskRestorationMatchesFloatSampling) {
     }
   }
 }
+TEST(VisionMaskRcnn, ResultJsonEncodesColumnMajorMaskRuns) {
+  const auto expect_mask = [](const Tensor& mask, std::string_view serialized) {
+    const auto result = MetricMask(mask, .9);
+    EXPECT_NE(t::result_json(result).find(serialized), std::string::npos);
+  };
+  const auto mask = torch::tensor({{1, 1}, {0, 1}, {0, 1}}).to(torch::kBool);
+  expect_mask(mask.transpose(0, 1).unsqueeze(0),
+              R"("mask":{"counts":[0,2,1,1,1,1],"order":"column_major","size":[2,3]})");
+  expect_mask(torch::ones({1, 2, 3}, torch::kBool),
+              R"("mask":{"counts":[0,6],"order":"column_major","size":[2,3]})");
+  expect_mask(torch::zeros({1, 2, 3}, torch::kBool),
+              R"("mask":{"counts":[6],"order":"column_major","size":[2,3]})");
+  expect_mask(torch::empty({1, 0, 3}, torch::kBool),
+              R"("mask":{"counts":[0],"order":"column_major","size":[0,3]})");
+}
+
 TEST(VisionMaskRcnn, RejectsMalformedIdentitiesMasksAndResourceOverflow) {
   auto masks = Masks(), rois = Rois();
   auto ids = torch::tensor({2, 0, 1, 0}, torch::kInt64);
