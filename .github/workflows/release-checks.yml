@@ -1,0 +1,27 @@
+name: Release metadata checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  release-metadata:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Validate compatibility and dependency manifests
+        run: |
+          python -B scripts/validation/compatibility.py --file compatibility.json --validate
+          python -B scripts/validation/dependency_manifest.py --file dependency-manifest.json
+      - name: Test release preparation and verification
+        env:
+          JYPPX_RELEASE_TEST_OPENSSL: /usr/bin/openssl
+        run: python -B tests/scripts/test_release.py
