@@ -22,6 +22,8 @@ liuding-forge-vision ocr --source page.png --det-weights det/inference.pdiparams
 
 Windows/W7900 上的动态尺寸推理应分别报告首次使用后端缓存和复用缓存的耗时。用固定 PP-OCRv6 tiny 部署权重处理同一 128 张 COCO-Text 派生页面，预热 16 页后，首次 W7900 进程的 128 页区间为 27.39 秒，复用该任务缓存的两次进程为 2.67 和 2.68 秒。三次预测一致。该区间包括 JPEG 读取与解码、检测、裁片识别和结果整理。
 
+在 Windows ROCm LibTorch 2.14.0 构建中，`ocr`、`ocr-eval` 和 `ocr-val` 使用 CPU 时，将进程已加载的 ROCm OpenBLAS 限制为单线程，以减少其工作区的私有内存提交量。启用 oneDNN 时，若 ATen 的算子内线程数原为 1，CLI 会将其提升至 2，使受影响的 1×1 卷积可走 oneDNN。此设置在命令进程内生效。
+
 在 ICDAR2015 Challenge 4 的同一 500 页测试集上，使用固定部署权重和短边 736 规则时，C++ 与 PaddleOCR v3.7.0 的定位 Hmean 为 40.80% 和 40.15%，使用同一输出顺序匹配及原样文字核对的整页严格转写 Hmean 为 18.73% 和 19.05%。Windows/W7900 复用后端缓存后，预热前 16 页的两次完整 500 页循环为 16.71 和 16.41 秒，含原图读取、校验、解码和预测整理。官方参考使用 Paddle CPU 3.3.1，缺少同设备的 GPU 计时。
 
 ## 整图评估

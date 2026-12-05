@@ -14,8 +14,19 @@
 #include <ATen/ops/_foreach_add.h>
 #include <ATen/ops/_foreach_copy.h>
 #include <ATen/ops/_foreach_mul.h>
+#include <ATen/Context.h>
+#include <ATen/Parallel.h>
 #include <torch/optim/adam.h>
 #include <torch/serialize/archive.h>
+#include <torch/version.h>
+
+#if defined(_WIN32) && defined(USE_ROCM) && TORCH_VERSION_MAJOR == 2 && \
+    TORCH_VERSION_MINOR == 14 && TORCH_VERSION_PATCH == 0
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 
 #include <algorithm>
 #include <cmath>
@@ -43,6 +54,28 @@ using torch::Tensor;
 constexpr std::uint64_t kMetadataBytes = 1U << 20;
 constexpr std::uint64_t kStateBytes = 256U << 20;
 constexpr auto kParticipant = "ppocrv6-tiny";
+
+void configure_cpu_inference(const Device& device) {
+#if defined(_WIN32) && defined(USE_ROCM) && TORCH_VERSION_MAJOR == 2 && \
+    TORCH_VERSION_MINOR == 14 && TORCH_VERSION_PATCH == 0
+  if (!device.is_cpu()) return;
+  // This OpenBLAS build commits a 128 MiB scratch buffer per active BLAS worker.
+  const auto blas = GetModuleHandleW(L"rocm-openblas.dll");
+  if (!blas) return;
+  using SetThreads = void (*)(int);
+  const auto set_threads = reinterpret_cast<SetThreads>(
+      GetProcAddress(blas, "openblas_set_num_threads"));
+  if (!set_threads) return;
+  set_threads(1);
+  // ATen prefers its BLAS-based fallback for many 1x1 convolutions with only
+  // one intra-op thread. Allow oneDNN to handle these convolutions in parallel.
+  if (at::hasMKLDNN() && at::globalContext().userEnabledMkldnn() &&
+      at::get_num_threads() == 1)
+    at::set_num_threads(2);
+#else
+  (void)device;
+#endif
+}
 
 std::string read(const fs::path& path, std::uint64_t limit) {
   const auto bytes = fs::file_size(path);
@@ -676,6 +709,7 @@ o::PpOcrV6TinyPipeline load_pipeline(
   const Device device(device_name);
   if (!device.is_cpu() && !device.is_cuda())
     throw j::InvalidArgument("OCR device must be CPU or CUDA/HIP");
+  configure_cpu_inference(device);
   auto detector = load_detector(detector_weights, detector_checkpoint, device);
   auto recognizer =
       load_recognizer(recognizer_weights, recognizer_checkpoint, device);
@@ -992,6 +1026,7 @@ Json validate(const fs::path& path, const Json& specification,
               const fs::path& checkpoint, const fs::path& weights,
               const fs::path& output) {
   const auto recipe = parse_recipe(path, specification);
+  configure_cpu_inference(recipe.device);
   const auto data = load_dataset(recipe, output);
   torch::NoGradGuard guard;
   Json result{{"schema_version", 1},
