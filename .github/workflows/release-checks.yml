@@ -25,3 +25,5 @@ jobs:
         env:
           JYPPX_RELEASE_TEST_OPENSSL: /usr/bin/openssl
         run: python -B tests/scripts/test_release.py
+      - name: Audit coverage source ownership
+        run: python -B scripts/validation/coverage_gate.py coverage-policy.json --audit-owners --source-root . --output "$RUNNER_TEMP/coverage-owners.json"

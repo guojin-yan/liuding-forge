@@ -7,6 +7,62 @@
     "scope": "Retained stable-target ratchets; preview metrics use observations.m8_preview_400f9e9 and data_image uses observations.v1_base_bb3c471."
   },
   "targets": {
+    "migraphx_runtime": {
+      "baseline_status": "pending-observation",
+      "path_prefixes": [
+        "include/jyppx/liuding/deployment/migraphx_runtime/",
+        "src/jyppx/liuding/deployment/migraphx_runtime/"
+      ]
+    },
+    "migraphx_serving": {
+      "baseline_status": "pending-observation",
+      "path_prefixes": [
+        "include/jyppx/liuding/deployment/migraphx_serving/",
+        "src/jyppx/liuding/deployment/migraphx_serving/"
+      ]
+    },
+    "models_ocr": {
+      "baseline_status": "pending-observation",
+      "path_prefixes": [
+        "include/jyppx/liuding/vision/models/ocr/",
+        "src/jyppx/liuding/vision/models/ocr/"
+      ]
+    },
+    "models_rcnn": {
+      "baseline_status": "pending-observation",
+      "path_prefixes": [
+        "include/jyppx/liuding/vision/models/rcnn/",
+        "src/jyppx/liuding/vision/models/rcnn/"
+      ]
+    },
+    "models_vision": {
+      "baseline_status": "pending-observation",
+      "path_prefixes": [
+        "include/jyppx/liuding/vision/models/extended/",
+        "src/jyppx/liuding/vision/models/extended/"
+      ]
+    },
+    "models_yolo": {
+      "baseline_status": "pending-observation",
+      "path_prefixes": [
+        "include/jyppx/liuding/vision/models/yolo/",
+        "src/jyppx/liuding/vision/models/yolo/"
+      ]
+    },
+    "vision_ops": {
+      "baseline_status": "pending-observation",
+      "path_prefixes": [
+        "include/jyppx/liuding/vision/ops/",
+        "src/jyppx/liuding/vision/ops/"
+      ]
+    },
+    "vision_tasks": {
+      "baseline_status": "pending-observation",
+      "path_prefixes": [
+        "include/jyppx/liuding/vision/tasks/",
+        "src/jyppx/liuding/vision/tasks/"
+      ]
+    },
     "core": {
       "baseline_observation": "core_gcc11_libtorch2141",
       "path_prefixes": [
@@ -606,7 +662,7 @@
   "non_executable_files": [
     {
       "path": "include/jyppx/liuding/liuding.hpp",
-      "sha256": "25f7309c09b30eb8ca1508e254f9e7617859741860d21c60da8cb579ebf7c7a8",
+      "sha256": "3790a4e1c4eca27f49842e66671a5c98248e5192da858bf2aaa66b318390e364",
       "normalization": "LF",
       "reason": "Public include-only aggregation header; no executable entity. Only CRLF-to-LF normalization is allowed before the exact SHA-256 check; include-only grammar must also be verified."
     }

@@ -1,6 +1,6 @@
 # 覆盖率 owner 与采集 profile
 
-`coverage-policy.json` v2 将源码归属与已审阅的数值基线分开，当前 19 个 owner 均登记 covered、total、minimum_percent 三重 ratchet。每个 owner 的 `baseline_observation` 或顶层 `baseline` 标识其原始来源，历史观测保持；七个可选组件的首次基线来自选定的 Linux CPU profile，其中 telemetry_http 仅覆盖 curl 路径。新增组件先登记 `baseline_status: pending-observation`，不填写 metrics；存在 pending owner 时，coverage gate 始终拒绝通过，即使该次报告的比例达到 100%。
+`coverage-policy.json` v2 将源码归属与已审阅的数值基线分开。19 个已测量 owner 登记 covered、total、minimum_percent 三重 ratchet，`baseline_observation` 或顶层 `baseline` 记录其来源。七个可选组件的首次基线来自选定的 Linux CPU profile，其中 telemetry_http 仅覆盖 curl 路径。其余八个 owner 已登记源码归属，数值基线处于 `pending-observation`。存在 pending owner 时，coverage gate 始终拒绝通过，即使该次报告的比例达到 100%。
 
 ## 只检查源码归属
 
@@ -17,7 +17,7 @@ owner audit 的 exit 0 仅表示静态归属有效，输出明确包含 `coverag
 
 ## 实际选定采集 profile
 
-Linux lane 使用 `v1-selected-cpu`，显式开启 Core/interop/data/nn/optim/training/experiment、data_image/vision_render/models/serving、onnx_export/onnx_runtime/onnx_serving、bundle_signing、telemetry_native/telemetry_http 和 tools。它对应该次选定的 19 个 owner；Windows 专用 WinHTTP 源码保持属于 telemetry_http，Linux 只编译其 curl 路径。该 CPU lane 不替代 Windows、声明 CUDA、实际网络、任务质量或资源资格。
+Linux lane 使用 `v1-selected-cpu`，显式开启 Core/interop/data/nn/optim/training/experiment、data_image/vision_render/models/serving、onnx_export/onnx_runtime/onnx_serving、bundle_signing、telemetry_native/telemetry_http 和 tools。此 profile 对应已有数值基线的 19 个 owner，Windows 专用 WinHTTP 源码保持属于 telemetry_http，Linux 只编译其 curl 路径。MIGraphX runtime/serving、OCR/RCNN/extended/YOLO 模型以及 vision ops/tasks 需要在包含其组件的配置中采集基线。Windows、声明 CUDA、实际网络、任务质量和资源资格分别验收。
 
 本 Linux 采集 profile 的 ONNX 导出要求精确 LibTorch 2.14.1，旧 2.5.1 CPU coverage 不能冒充本 profile。ORT、签名 OpenSSL、nanopb、Linux 系统 curl 以及图像依赖均由协调者先盘点并提供显式的已审阅依赖输入。lane 不猜 SDK 根、版本或摘要，也不会因缺输入静默关闭组件。
 
