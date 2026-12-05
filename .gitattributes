@@ -6,6 +6,7 @@
 *.inc text eol=lf
 /third_party/stb/*.h text eol=lf
 /third_party/migraphx/*.patch text eol=lf whitespace=-blank-at-eol
+/third_party/licenses/pycocotools-2.0.11-LICENSE.txt -text whitespace=-blank-at-eol
 recipes/image-classification/fashion-mnist.LICENSE -text
 /tests/fixtures/data_image/jpeg_reference/*.rgb -text
 /tests/fixtures/data_image/jpeg_reference/*.gray -text

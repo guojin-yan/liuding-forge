@@ -21,6 +21,7 @@
     "yaml-cpp": "recorded",
     "stb_image": "recorded",
     "stb_image_write": "recorded",
+    "pycocotools-mask-boundary-reference": "recorded",
     "onnxruntime-windows-x64": "recorded",
     "onnxruntime-linux-x64": "recorded",
     "dataset-zlib-codec": "recorded",
@@ -569,6 +570,17 @@
         "url": "https://github.com/madler/zlib/releases/download/v1.3.2/zlib-1.3.2.tar.gz",
         "artifact_sha256": "bb329a0a2cd0274d05519d61c667c062e06990d72e125ee2dfa8de64f0119d16",
         "entry": "zlib-1.3.2/LICENSE"
+      }
+    },
+    {
+      "dependency_id": "pycocotools-mask-boundary-reference",
+      "path": "pycocotools-2.0.11-LICENSE.txt",
+      "size_bytes": 1533,
+      "sha256": "bd8ef15597b3b292f3bb0feed9701c1ace5bcebe07f28fb5047ec8d3d89471b1",
+      "origin": {
+        "kind": "upstream-document",
+        "url": "https://raw.githubusercontent.com/ppwwyyxx/cocoapi/99ae4eb839522b6bf0818344ecf534bc2d07b9c7/license.txt",
+        "artifact_sha256": "bd8ef15597b3b292f3bb0feed9701c1ace5bcebe07f28fb5047ec8d3d89471b1"
       }
     },
     {
