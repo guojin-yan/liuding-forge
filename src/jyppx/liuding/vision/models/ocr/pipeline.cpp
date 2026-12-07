@@ -61,21 +61,25 @@ Tensor float_chw(cv::Mat& image) {
       .permute({2, 0, 1}).contiguous();
 }
 
-Tensor prepare_detection(const cv::Mat& bgr, cv::Size canvas) {
+Tensor prepare_detection(const cv::Mat& rgb, cv::Size canvas) {
   cv::Mat resized;
-  cv::resize(bgr, resized, canvas);
-  resized.convertTo(resized, CV_32FC3, 1.0 / 255.0);
+  cv::resize(rgb, resized, canvas);
+  cv::Mat bgr;
+  cv::cvtColor(resized, bgr, cv::COLOR_RGB2BGR);
+  bgr.convertTo(bgr, CV_32FC3, 1.0 / 255.0);
   const auto mean = torch::tensor({0.485F, 0.456F, 0.406F}).view({3, 1, 1});
   const auto stddev = torch::tensor({0.229F, 0.224F, 0.225F}).view({3, 1, 1});
-  return (float_chw(resized) - mean) / stddev;
+  auto normalized = float_chw(bgr);
+  normalized.sub_(mean).div_(stddev);
+  return normalized;
 }
 
-cv::Size detection_canvas(const cv::Mat& bgr, const OcrOptions& options) {
+cv::Size detection_canvas(const cv::Mat& image, const OcrOptions& options) {
   if (options.detection_resize == OcrDetectionResize::paddle_short_side) {
     constexpr int max_side = 4000;
-    const auto scale = std::max(1.0, 736.0 / std::min(bgr.rows, bgr.cols));
-    auto height = static_cast<int>(bgr.rows * scale);
-    auto width = static_cast<int>(bgr.cols * scale);
+    const auto scale = std::max(1.0, 736.0 / std::min(image.rows, image.cols));
+    auto height = static_cast<int>(image.rows * scale);
+    auto width = static_cast<int>(image.cols * scale);
     const auto longest = std::max(height, width);
     if (longest > max_side) {
       const auto cap = static_cast<double>(max_side) / longest;
@@ -92,12 +96,12 @@ cv::Size detection_canvas(const cv::Mat& bgr, const OcrOptions& options) {
     return {align(width), align(height)};
   }
   const auto ratio = std::min(1.0, static_cast<double>(options.detection_long_side) /
-                                      std::max(bgr.rows, bgr.cols));
+                                      std::max(image.rows, image.cols));
   const auto align = [ratio](int extent) {
     return std::clamp(static_cast<int>(std::nearbyint(extent * ratio / 32.0)) * 32,
                       32, 4000);
   };
-  return {align(bgr.cols), align(bgr.rows)};
+  return {align(image.cols), align(image.rows)};
 }
 
 Quad ordered_quad(const cv::RotatedRect& rect) {
@@ -176,7 +180,7 @@ std::vector<TextRegion> regions(const Tensor& shrink_map, const cv::Size& origin
   return output;
 }
 
-cv::Mat crop_line(const cv::Mat& bgr, const TextRegion& region, bool* rotated = nullptr) {
+cv::Mat crop_line(const cv::Mat& image, const TextRegion& region, bool* rotated = nullptr) {
   Quad points;
   for (std::size_t i = 0; i < points.size(); ++i) {
     points[i] = {region.vertices[i].x, region.vertices[i].y};
@@ -193,7 +197,7 @@ cv::Mat crop_line(const cv::Mat& bgr, const TextRegion& region, bool* rotated = 
   }
   const Quad dest{{{0, 0}, {w, 0}, {w, h}, {0, h}}};
   cv::Mat crop;
-  cv::warpPerspective(bgr, crop, cv::getPerspectiveTransform(points.data(), dest.data()),
+  cv::warpPerspective(image, crop, cv::getPerspectiveTransform(points.data(), dest.data()),
                       {width, height}, cv::INTER_CUBIC, cv::BORDER_REPLICATE);
   const bool rotate = h >= 1.5F * w;
   if (rotated) *rotated = rotate;
@@ -209,9 +213,11 @@ Tensor prepare_line(const cv::Mat& crop, int height, int width) {
   const auto actual = std::min(width, resized_line_width(crop, height));
   cv::Mat resized;
   cv::resize(crop, resized, {actual, height});
-  resized.convertTo(resized, CV_32FC3, 1.0 / 127.5, -1.0);
+  cv::Mat bgr;
+  cv::cvtColor(resized, bgr, cv::COLOR_RGB2BGR);
+  bgr.convertTo(bgr, CV_32FC3, 1.0 / 127.5, -1.0);
   auto canvas = torch::zeros({3, height, width}, torch::kFloat32);
-  canvas.narrow(2, 0, actual).copy_(float_chw(resized));
+  canvas.narrow(2, 0, actual).copy_(float_chw(bgr));
   return canvas;
 }
 
@@ -300,9 +306,7 @@ Tensor prepare_ocr_line(const Tensor& rgb_line, int canvas_width, int height) {
     throw InvalidArgument("Invalid OCR text line canvas size");
   }
   const auto source = rgb_line.contiguous();
-  cv::Mat bgr;
-  cv::cvtColor(rgb_view(source), bgr, cv::COLOR_RGB2BGR);
-  return prepare_line(bgr, height, canvas_width);
+  return prepare_line(rgb_view(source), height, canvas_width);
 }
 
 Tensor prepare_ocr_detection(const Tensor& rgb_image, int height, int width) {
@@ -312,9 +316,7 @@ Tensor prepare_ocr_detection(const Tensor& rgb_image, int height, int width) {
     throw InvalidArgument("DB canvas must use multiples of 32 in [32,4000]");
   }
   const auto source = rgb_image.contiguous();
-  cv::Mat bgr;
-  cv::cvtColor(rgb_view(source), bgr, cv::COLOR_RGB2BGR);
-  return prepare_detection(bgr, {width, height});
+  return prepare_detection(rgb_view(source), {width, height});
 }
 
 std::vector<TextRegion> decode_ocr_regions(const Tensor& shrink_map, int original_height,
@@ -456,23 +458,24 @@ std::vector<OcrLine> PpOcrV6TinyPipeline::recognize(const Tensor& rgb_image) {
   validate_rgb(rgb_image);
   torch::NoGradGuard guard;
   const auto source = rgb_image.contiguous();
-  cv::Mat bgr;
-  cv::cvtColor(rgb_view(source), bgr, cv::COLOR_RGB2BGR);
-  auto detection_image = bgr;
-  if (options_.detection_resize == OcrDetectionResize::paddle_short_side &&
-      bgr.rows + bgr.cols < 64) {
-    cv::copyMakeBorder(bgr, detection_image, 0, std::max(0, 32 - bgr.rows), 0,
-                       std::max(0, 32 - bgr.cols), cv::BORDER_CONSTANT);
-  }
-  const auto input = prepare_detection(
-      detection_image, detection_canvas(detection_image, options_)).unsqueeze(0).to(device_);
-  const auto shrink = std::visit([&](auto& model) {
-    if constexpr (std::is_same_v<std::decay_t<decltype(model)>, PpOcrV6TinyDet>)
-      return model->forward(input);
-    else
-      return model->detect(input).narrow(1, 0, 1);
-  }, detector_);
-  const auto detected = regions(shrink, bgr.size(), options_);
+  const auto rgb = rgb_view(source);
+  const auto detected = [&] {
+    auto detection_image = rgb;
+    if (options_.detection_resize == OcrDetectionResize::paddle_short_side &&
+        rgb.rows + rgb.cols < 64) {
+      cv::copyMakeBorder(rgb, detection_image, 0, std::max(0, 32 - rgb.rows), 0,
+                         std::max(0, 32 - rgb.cols), cv::BORDER_CONSTANT);
+    }
+    const auto input = prepare_detection(
+        detection_image, detection_canvas(detection_image, options_)).unsqueeze(0).to(device_);
+    const auto shrink = std::visit([&](auto& model) {
+      if constexpr (std::is_same_v<std::decay_t<decltype(model)>, PpOcrV6TinyDet>)
+        return model->forward(input);
+      else
+        return model->detect(input).narrow(1, 0, 1);
+    }, detector_);
+    return regions(shrink, rgb.size(), options_);
+  }();
   const auto word_mode = options_.granularity == OcrOutputGranularity::word;
   const auto space_token = word_mode ? dictionary_.encode(" ").front() : 0;
   std::vector<OcrLine> output;
@@ -486,7 +489,7 @@ std::vector<OcrLine> PpOcrV6TinyPipeline::recognize(const Tensor& rgb_image) {
     std::map<int, std::vector<PreparedLine>> batches;
     for (std::size_t i = first; i < first + count; ++i) {
       bool rotated = false;
-      const auto crop = crop_line(bgr, detected[i], &rotated);
+      const auto crop = crop_line(rgb, detected[i], &rotated);
       if (crop.empty()) continue;
       const auto actual = resized_line_width(crop, kTextHeight);
       const auto width = std::clamp(actual, 320, kMaxTextWidth);
@@ -514,7 +517,7 @@ std::vector<OcrLine> PpOcrV6TinyPipeline::recognize(const Tensor& rgb_image) {
         if (word_mode && items[j].resized_width != 0 && text.find(' ') != std::string::npos &&
             text.front() != ' ' && text.back() != ' ' && text.find("  ") == std::string::npos) {
           auto pieces = split_words(output[index], items[j], probabilities.select(0, j), space_token,
-                                    bgr.size(), options_.minimum_recognition_score);
+                                    rgb.size(), options_.minimum_recognition_score);
           if (!pieces.empty()) words.emplace(index, std::move(pieces));
         }
       }

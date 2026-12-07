@@ -24,6 +24,8 @@ Windows/W7900 上的动态尺寸推理应分别报告首次使用后端缓存和
 
 在 Windows ROCm LibTorch 2.14.0 构建中，`ocr`、`ocr-eval` 和 `ocr-val` 使用 CPU 时，将进程已加载的 ROCm OpenBLAS 限制为单线程，以减少其工作区的私有内存提交量。启用 oneDNN 时，若 ATen 的算子内线程数原为 1，CLI 会将其提升至 2，使受影响的 1×1 卷积可走 oneDNN。此设置在命令进程内生效。
 
+对内存受限的 OCR CPU 推理，可在启动独立进程前将 `ONEDNN_PRIMITIVE_CACHE_CAPACITY` 和兼容名 `DNNL_PRIMITIVE_CACHE_CAPACITY` 都设为 `16`。容量按 primitive 条目计，并由同一进程内的 oneDNN 算子共享。Windows 纯 CPU LibTorch 2.14.1 的原生 C++ 整页接口在固定 128 页、单线程、预热 16 页的独立对照中，峰值私有提交量从约 525 MiB 降至 222 MiB，峰值 RSS 从 285 MiB 降至 203 MiB，128 页热态从 10.34 秒增至 10.95 秒，完整预测一致。同一批图使用 Windows ROCm 构建的 `ocr-eval --device cpu`，私有提交量从 796 MiB 降至 504 MiB，RSS 从 502 MiB 降至 430 MiB，全程从 13.63 秒增至 14.63 秒，完整评估报告一致。各数字取两轮中位数。
+
 在 ICDAR2015 Challenge 4 的同一 500 页测试集上，使用固定部署权重和短边 736 规则时，C++ 与 PaddleOCR v3.7.0 的定位 Hmean 为 40.80% 和 40.15%，使用同一输出顺序匹配及原样文字核对的整页严格转写 Hmean 为 18.73% 和 19.05%。Windows/W7900 复用后端缓存后，预热前 16 页的两次完整 500 页循环为 16.71 和 16.41 秒，含原图读取、校验、解码和预测整理。官方参考使用 Paddle CPU 3.3.1，缺少同设备的 GPU 计时。
 
 ## 整图评估
