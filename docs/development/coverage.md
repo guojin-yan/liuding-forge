@@ -54,7 +54,7 @@ lane 强制 `FETCHCONTENT_FULLY_DISCONNECTED:BOOL=ON` 和 `FETCHCONTENT_UPDATES_
 
 共享平台构建由协调者串行安排，编译与 gcovr 并行仅允许 1 或 2，并覆盖 CMAKE_BUILD_PARALLEL_LEVEL。CTest 同时显式 `--parallel 1`、覆盖继承的 CTEST_PARALLEL_LEVEL；训练不扩并行。
 
-lane 要求 clean committed source，使用独立 `out/coverage/linux/{build,report}`，保留依赖输入 SHA、实际配置缓存 SHA、源码身份、CTest 与 policy 分别的状态。CTest 失败后仍按原合同尝试采集；报告采集成功不等于 gate 通过。新 owner 未出现或没有三项实际分母也继续拒绝，不能为缺观测生成基线数字。
+lane 要求 clean committed source，使用独立 `out/coverage/linux/{build,report}`，保留依赖输入 SHA、实际配置缓存 SHA、源码身份、CTest 与 policy 分别的状态。CTest 失败后仍尝试采集，并分别记录其退出码。待建基线的 owner 若未出现在报告中，工具仍保存其余 owner 的实测指标，并列出待建基线及已测 owner 的门槛差距。已建立基线的 owner 必须出现，报告中出现的 owner 必须具备三项分母。
 
 需要限定测试范围时，可设置单行 `JYPPX_COVERAGE_EXCLUDE_TEST_REGEX`，其值原样传给 CTest 的 `-E`。例如 `export JYPPX_COVERAGE_EXCLUDE_TEST_REGEX='^NativeOtlpHttpTrustedTls$'` 可排除该项；元数据记录 `ctest_excluded_test_regex` 并将 `coverage_profile` 标为 `v1-selected-cpu-filtered`。该选项与 packaging 标签排除组合使用，原 owner 和覆盖率策略仍执行；筛选结果只证明实际执行范围，完整 profile 验收还须补齐排除项。
 

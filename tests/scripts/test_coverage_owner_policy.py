@@ -89,6 +89,31 @@ class CoverageOwnerPolicyTests(unittest.TestCase):
         observed = GATE._aggregate(GATE._read_report_files(self.report), targets)
         self.assertEqual(GATE._evaluate(observed, targets), ["new baseline pending observation and review"])
 
+    def test_absent_pending_owner_preserves_observed_metrics_and_ratchet_failures(self) -> None:
+        self.report["files"].pop()
+        for metric in GATE.METRIC_NAMES:
+            self.report[metric + "_total"] = 1
+            self.report[metric + "_covered"] = 0
+            self.report["files"][0][metric + "_covered"] = 0
+        result = self.cli()
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("new baseline pending observation and review", result.stderr)
+        self.assertIn("stable.line covered count regressed", result.stderr)
+        output = json.loads((self.root / "fixture-output.json").read_bytes())
+        self.assertEqual(output["pending_baseline_targets"], ["new"])
+        self.assertEqual(set(output["targets"]), {"stable"})
+        self.assertEqual(output["targets"]["stable"]["metrics"]["line"]["total"], 1)
+
+    def test_absent_established_owner_still_rejects_the_observation(self) -> None:
+        self.report["files"].pop(0)
+        for metric in GATE.METRIC_NAMES:
+            self.report[metric + "_total"] = 1
+            self.report[metric + "_covered"] = 1
+        result = self.cli()
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("coverage target has no observed files: stable", result.stderr)
+        self.assertFalse((self.root / "fixture-output.json").exists())
+
     def test_pending_owner_rejects_metrics_including_zero_or_null(self) -> None:
         for metrics in ({}, None, {"line": {"baseline_total": 0}}):
             policy = copy.deepcopy(self.policy)

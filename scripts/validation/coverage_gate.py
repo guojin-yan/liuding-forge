@@ -368,6 +368,8 @@ def _aggregate(
 
     for target_name, target_observed in observed.items():
         if not target_observed["files"]:
+            if targets[target_name].get("baseline_status") == "pending-observation":
+                continue  # Still rejected by _evaluate; there are no metrics to report.
             raise ValueError(f"coverage target has no observed files: {target_name}")
         target_observed["files"].sort()
         for metric_name in METRIC_NAMES:
@@ -379,7 +381,7 @@ def _aggregate(
             metric["percent"] = round(
                 _percent(metric["covered"], metric["total"]), 6
             )
-    return observed
+    return {name: observation for name, observation in observed.items() if observation["files"]}
 
 
 def _verify_report_totals(
