@@ -58,7 +58,7 @@ lane 要求 clean committed source，使用独立 `out/coverage/linux/{build,rep
 
 需要限定测试范围时，可设置单行 `JYPPX_COVERAGE_EXCLUDE_TEST_REGEX`，其值原样传给 CTest 的 `-E`。例如 `export JYPPX_COVERAGE_EXCLUDE_TEST_REGEX='^NativeOtlpHttpTrustedTls$'` 可排除该项；元数据记录 `ctest_excluded_test_regex` 并将 `coverage_profile` 标为 `v1-selected-cpu-filtered`。该选项与 packaging 标签排除组合使用，原 owner 和覆盖率策略仍执行；筛选结果只证明实际执行范围，完整 profile 验收还须补齐排除项。
 
-采集先校验 GCC 11.4 计数与 notes 的版本、函数、控制流及文件身份，普通计数仍受有限 `2^36` 上限约束。仅已审源码的 SHA256 固定循环可按实际入口次数接纳精确倍数，gcovr 使用对应的有限传输上限；XML 中其他位置的越限计数仍拒绝。XML 生成后及流程结束前再次核对完整计数和源码身份，不缩放或忽略异常正计数。原始校验收据及两次 XML 校验结果保存在 report 目录，模块 covered、total 和 minimum_percent 三重规则保持独立。
+采集先校验 GCC 11.4 计数与 notes 的版本、函数、控制流及文件身份。普通计数上限为 `2^36`。已审阅的 SHA-256 固定循环按实际入口次数校验计数，x86-64 指令路径还须对上分派和压缩调用次数。gcovr 的传输上限由原始计数导出，XML 中越限的项目行须与已审阅函数及原始计数精确匹配。原始校验收据及两次 XML 校验结果保存在 report 目录。
 
 ## 维护验证与基线审阅
 

@@ -24,6 +24,7 @@ import xml.etree.ElementTree as ET
 HIT_BOUND = 1 << 36
 SHA_SOURCE = "src/jyppx/liuding/foundation/sha256.cpp"
 SHA_SOURCE_LF_SHA256 = "0cee80c9056728dda413a1332970edeeb37819e2780ed237a505291a3e7f37b9"
+SHA_DISPATCH_SOURCE_LF_SHA256 = "07e3d47f6f69e3cbd05cafcf7bb9069615b4221efa8e94789199f89f1b4cd147"
 # These hashes describe the three reviewed graphs, including source line
 # mappings. They exclude build-directory-dependent ids and line checksums;
 # both of those must still match between the original notes and data.
@@ -35,6 +36,20 @@ SHA_GRAPHS = {
     "_ZN5jyppx7liuding6Sha2564Impl6finishEv":
         "81fc2027520912491c2c6d94b1280baa4448186ea49a9c87e9a38ba6ee389e5d",
 }
+SHA_DISPATCH_GRAPHS = dict(zip(SHA_GRAPHS, (
+    "bfa169a4eaf9e0fa70d8371745d0e58a325f28c55564a161da58f8a2938ff619",
+    "6610de54386e824ae711ef3e9a7f022681b095dea3a2145df5d2f329f7726275",
+    "6b4f1f14bfec082548d4fe3c07ef85023e39348bff15d9ee7d60fc2acdf4cc5d",
+)))
+SHA_NATIVE_NAME = "_ZN12_GLOBAL__N_122native_sha256_compressEPjPKSt4bytePKj"
+SHA_DISPATCH_GRAPHS[SHA_NATIVE_NAME] = "828124c56dd5ccb1444499165641d042fe6a699ee3ce22f2aab905bf3b060184"
+SHA_INTRINSIC_HEADERS = {"/usr/lib/gcc/x86_64-linux-gnu/11/include/" + name
+                         for name in ("emmintrin.h", "shaintrin.h", "tmmintrin.h")}
+SHA_PORTABLE_FACTORS = {90: 17, **dict.fromkeys(range(91, 96), 16),
+                        97: 49, **dict.fromkeys(range(98, 105), 48),
+                        114: 65, **dict.fromkeys(range(115, 132), 64)}
+SHA_NATIVE_FACTORS = {77: 17, 78: 16, 79: 16, 83: 12, 85: 12, 86: 24,
+                      87: 12, 89: 32, 91: 16, 92: 16, 93: 32}
 SCHEMA = "jyppx-coverage-hits/v1"
 FUNCTION, BLOCKS, ARCS, LINES = 0x01000000, 0x01410000, 0x01430000, 0x01450000
 COUNTERS, SUMMARY = 0x01A10000, 0xA1000000
@@ -282,7 +297,7 @@ def solve_flow(note: dict, data: dict, *, allow_negative: bool = False) -> dict:
                                            "reason": "gcc11-artificial-nonvirtual-tailcall-thunk"}] if terminal else []}
 
 
-def ordinary_flow_bound(notes: dict, data: dict, *, admitted_sha: bool) -> dict:
+def ordinary_flow_bound(notes: dict, data: dict, *, admitted_sha: bool, dispatch_sha: bool = False) -> dict:
     """Bound function, branch, block, and line inputs to gcovr independently.
 
     GCC's unreachable generated paths can reconstruct negative tree counts;
@@ -295,7 +310,12 @@ def ordinary_flow_bound(notes: dict, data: dict, *, admitted_sha: bool) -> dict:
     negative_arcs = []
     synthetic_terminals = []
     for ident, note in notes["functions"].items():
-        transform = admitted_sha and note["mangled_name"] == next(iter(SHA_GRAPHS))
+        exempt_lines = ()
+        if admitted_sha and note["mangled_name"] == next(iter(SHA_GRAPHS)):
+            offset = 102 if dispatch_sha else 0
+            exempt_lines = {line + offset for line in SHA_PORTABLE_FACTORS}
+        elif admitted_sha and dispatch_sha and note["mangled_name"] == SHA_NATIVE_NAME:
+            exempt_lines = SHA_NATIVE_FACTORS
         flow = solve_flow(note, data["functions"][ident], allow_negative=not admitted_sha)
         for edge in flow["synthetic_terminal_edges"]:
             synthetic_terminals.append({"function_id": ident, "function": note["mangled_name"], **edge})
@@ -304,14 +324,15 @@ def ordinary_flow_bound(notes: dict, data: dict, *, admitted_sha: bool) -> dict:
             if value < 0:
                 negative_arcs.append({"function_id": ident, "origin": edge["origin"],
                                       "target": edge["target"], "count": value})
-        if not transform:
+        if not exempt_lines:
             maximum_edge = max(maximum_edge, max(flow["edges"], default=0))
             maximum_block = max(maximum_block, max(flow["blocks"], default=0))
             require(maximum_edge < HIT_BOUND and maximum_block < HIT_BOUND,
                     "Derived non-SHA edge/block exceeds ordinary bound")
         for block, lines in note["block_lines"].items():
             for source, number in set((source, number) for source, number in lines):
-                if transform and number in {90, *range(91, 96), 97, *range(98, 105), 114, *range(115, 132)}:
+                if ((number in exempt_lines and is_sha_source(source)) or
+                        (exempt_lines is SHA_NATIVE_FACTORS and source in SHA_INTRINSIC_HEADERS)):
                     continue
                 key = (source, number)
                 line_bounds[key] = line_bounds.get(key, 0) + max(0, flow["blocks"][block])
@@ -327,27 +348,41 @@ def is_sha_source(value: str) -> bool:
     return value == SHA_SOURCE or value.endswith("/" + SHA_SOURCE)
 
 
-def validate_sha(notes: dict, data: dict) -> dict:
+def validate_sha(notes: dict, data: dict, *, dispatch: bool = False) -> dict:
+    graphs = SHA_DISPATCH_GRAPHS if dispatch else SHA_GRAPHS
     selected = {}
     for ident, note in notes["functions"].items():
         name = note["mangled_name"]
-        if name in SHA_GRAPHS:
+        if name in graphs:
             require(name not in selected and is_sha_source(note["source"]), "Duplicate/misplaced SHA function")
-            require(all(is_sha_source(source) for lines in note["block_lines"].values() for source, _ in lines),
+            intrinsic_headers = SHA_INTRINSIC_HEADERS if name == SHA_NATIVE_NAME else set()
+            require(all(is_sha_source(source) or source in intrinsic_headers
+                        for lines in note["block_lines"].values() for source, _ in lines),
                     "Unexpected SHA graph source mapping")
             shape = {key: note[key] for key in ("mangled_name", "artificial", "cfg_checksum", "source_range", "blocks", "edges")}
             shape["block_lines"] = {str(block): [line for _, line in lines]
                                     for block, lines in note["block_lines"].items()}
-            require(digest(canonical(shape)) == SHA_GRAPHS[name], "Unreviewed SHA control-flow graph")
+            if intrinsic_headers:
+                shape["block_lines"] = {str(block): [(PurePosixPath(source).name, line) for source, line in lines]
+                                        for block, lines in note["block_lines"].items()}
+            require(digest(canonical(shape)) == graphs[name], "Unreviewed SHA control-flow graph")
             selected[name] = (note, data["functions"][ident])
-    require(set(selected) == set(SHA_GRAPHS), "Missing reviewed SHA functions")
+    require(set(selected) == set(graphs), "Missing reviewed SHA functions")
     # The entire SHA translation unit must have a nonnegative, conserved flow.
     flows = {ident: solve_flow(note, data["functions"][ident]) for ident, note in notes["functions"].items()}
     rows = list(SHA_GRAPHS)
     t, u, f = (selected[name][1]["arcs"] for name in rows)
-    require((len(t), len(u), len(f)) == (4, 13, 8), "Unexpected SHA arc schema")
+    require((len(t), len(u), len(f)) == (7 if dispatch else 4, 13, 8), "Unexpected SHA arc schema")
     total = t[0]
-    require(0 <= total < HIT_BOUND and t == [total, 16 * total, 48 * total, 64 * total],
+    portable, native = total, 0
+    if dispatch:
+        native, portable = t[2:4]
+        require(t[:4] == [total, total, native, portable] and total == native + portable,
+                "Invalid SHA dispatch counts")
+        n = selected[SHA_NATIVE_NAME][1]["arcs"]
+        require(n == [native] * 9 + [4 * native, 12 * native, 16 * native],
+                "Invalid native SHA entry or fixed loop factors")
+    require(0 <= total < HIT_BOUND and t[-3:] == [16 * portable, 48 * portable, 64 * portable],
             "Invalid SHA entry or fixed loop factors")
     require(u[0] == u[1] == u[2] + u[3] and u[3] == u[9] + u[7] and
             u[5] == u[6] == u[7] + u[8] and u[10] == u[11], "Invalid SHA update flow")
@@ -355,14 +390,15 @@ def validate_sha(notes: dict, data: dict) -> dict:
             "Invalid SHA finish/padding flow")
     require(total == u[8] + u[10] + f[0] + f[1], "Invalid cross-function SHA transform count")
     for ident, note in notes["functions"].items():
-        if note["mangled_name"] == rows[0]:
+        if note["mangled_name"] == rows[0] or (dispatch and note["mangled_name"] == SHA_NATIVE_NAME):
             continue
         require(all(value < HIT_BOUND for value in data["functions"][ident]["arcs"]), "Non-transform raw arc exceeds ordinary bound")
         require(flows[ident]["entry_count"] < HIT_BOUND, "SHA nonloop entry exceeds ordinary bound")
-    factors = {90: 17, **{line: 16 for line in range(91, 96)},
-               97: 49, **{line: 48 for line in range(98, 105)},
-               114: 65, **{line: 64 for line in range(115, 132)}}
-    return {"transform_calls": total, "expected_lines": {str(line): factor * total for line, factor in factors.items()},
+    offset = 102 if dispatch else 0
+    expected = {str(line + offset): factor * portable for line, factor in SHA_PORTABLE_FACTORS.items()}
+    if dispatch:
+        expected.update({str(line): factor * native for line, factor in SHA_NATIVE_FACTORS.items()})
+    return {"transform_calls": total, "expected_lines": expected,
             "functions_flow_checked": len(flows)}
 
 
@@ -411,16 +447,21 @@ def inventory(root: Path, suffixes: tuple[str, ...] | None = None) -> list[Path]
 def prepare(source_root: Path, build_dir: Path) -> dict:
     source_root, build_dir = safe_path(source_root, directory=True), safe_path(build_dir, directory=True)
     sources = {}
+    sha_digest = None
     for subtree in ("src/jyppx", "include/jyppx"):
         directory = safe_path(source_root / subtree, directory=True)
         for path in inventory(directory):
             raw, identity = read_file(path)
-            sources[path.relative_to(source_root).as_posix()] = {**identity, "lines": len(raw.splitlines())}
+            relative = path.relative_to(source_root).as_posix()
+            sources[relative] = {**identity, "lines": len(raw.splitlines())}
+            if relative == SHA_SOURCE:
+                sha_digest = digest(raw.replace(b"\r\n", b"\n"))
+    dispatch_sha = sha_digest == SHA_DISPATCH_SOURCE_LF_SHA256
     require(bool(sources), "No selected project sources")
     files = inventory(build_dir, (".gcda", ".gcno"))
     notes_paths = [path for path in files if path.suffix == ".gcno"]
     require(bool(notes_paths), "No original coverage notes")
-    file_set, pairs, sha = set(files), [], None
+    file_set, pairs, sha_observations = set(files), [], []
     require(all(path.with_suffix(".gcno") in file_set for path in files if path.suffix == ".gcda"),
             "Original data file is missing its notes pair")
     for path in notes_paths:
@@ -433,17 +474,18 @@ def prepare(source_root: Path, build_dir: Path) -> dict:
                 data = decode_data(data_raw, notes)
             else:
                 data_identity, data = None, zero_data(notes)
-            contains_sha = any(is_sha_source(note["source"]) and note["mangled_name"] in SHA_GRAPHS
-                               for note in notes["functions"].values())
-            if contains_sha:
-                require(sha is None and SHA_SOURCE in sources, "Duplicate SHA object or missing SHA source")
-                raw, _ = read_file(source_root / SHA_SOURCE)
-                require(digest(raw.replace(b"\r\n", b"\n")) == SHA_SOURCE_LF_SHA256, "Unreviewed SHA source")
-                sha = {"notes": path.relative_to(build_dir).as_posix(), **validate_sha(notes, data)}
+            admits_sha = (dispatch_sha or sha_digest == SHA_SOURCE_LF_SHA256) and any(
+                is_sha_source(note["source"]) and note["mangled_name"] in SHA_GRAPHS
+                for note in notes["functions"].values())
+            if admits_sha:
+                require(not sha_observations or (dispatch_sha and len(sha_observations) == 1),
+                        "Unexpected number of reviewed SHA objects")
+                sha_observations.append({"notes": path.relative_to(build_dir).as_posix(),
+                                         **validate_sha(notes, data, dispatch=dispatch_sha)})
             else:
                 require(all(value < HIT_BOUND for row in data["functions"].values() for value in row["arcs"]),
                         "Raw arc exceeds ordinary bound outside reviewed SHA")
-            flow_bounds = ordinary_flow_bound(notes, data, admitted_sha=contains_sha)
+            flow_bounds = ordinary_flow_bound(notes, data, admitted_sha=admits_sha, dispatch_sha=dispatch_sha)
             pairs.append({"notes": path.relative_to(build_dir).as_posix(), "notes_identity": note_identity,
                           "data_identity": data_identity, "stamp": notes["stamp"],
                           "functions": len(notes["functions"]), "unexecuted": data_identity is None,
@@ -452,7 +494,14 @@ def prepare(source_root: Path, build_dir: Path) -> dict:
         except (OSError, ValueError, KeyError, TypeError, IndexError, StopIteration, struct.error) as error:
             raise ValueError(f"Coverage pair {path}: {error}") from error
     require(inventory(build_dir, (".gcda", ".gcno")) == files, "Original pair inventory changed during preparation")
-    maximum = 65 * sha["transform_calls"] if sha else 0
+    sha = sha_observations[0] if sha_observations else None
+    if sha and dispatch_sha:
+        counts = Counter()
+        for observation in sha_observations:
+            counts.update(observation["expected_lines"])
+        sha = {"objects": sha_observations, "dispatch": True,
+               "expected_lines": {line: count for line, count in counts.items() if count >= HIT_BOUND}}
+    maximum = max(sha["expected_lines"].values(), default=0) if sha else 0
     return {"schema": SCHEMA, "source_root": str(source_root), "build_dir": str(build_dir),
             "ordinary_bound_exclusive": HIT_BOUND, "parser_threshold": max(HIT_BOUND, maximum + 1),
             "sources": sources, "pairs": pairs, "sha": sha}
@@ -526,8 +575,9 @@ def validate_xml(receipt_path: Path, xml_path: Path) -> dict:
             def record_key(element: ET.Element) -> tuple:
                 return (element.tag, tuple(sorted(element.attrib.items())), tuple(record_key(child) for child in element))
 
-            def check_lines(container: ET.Element, *, transform: bool = False, method: bool = False) -> Counter:
+            def check_lines(container: ET.Element, *, method_identity: tuple[str, str] | None = None) -> Counter:
                 nonlocal records, high, class_records, class_covered
+                method = method_identity is not None
                 seen, inventory = set(), Counter()
                 for line in container:
                     require(line.tag == "line", "Unknown XML line record")
@@ -543,7 +593,12 @@ def validate_xml(receipt_path: Path, xml_path: Path) -> dict:
                         class_records += 1
                         class_covered += hits > 0
                     if str(number) in expected:
-                        require(not method or transform, "SHA loop attributed to an unknown XML method")
+                        sha_method = ("jyppx::liuding::Sha256::Impl::transform", "(std::byte const*)")
+                        if receipt["sha"].get("dispatch") and number in SHA_NATIVE_FACTORS:
+                            sha_method = ("(anonymous namespace)::native_sha256_compress",
+                                          "(unsigned int*, std::byte const*, unsigned int const*)")
+                        require(not method or method_identity == sha_method,
+                                "SHA loop attributed to an unknown XML method")
                         require(hits == expected[str(number)], "SHA XML count differs from exact raw loop count")
                         if method:
                             seen_sha_method.add(str(number))
@@ -569,8 +624,7 @@ def validate_xml(receipt_path: Path, xml_path: Path) -> dict:
                 method_keys.add(key)
                 method_lines = method.find("lines")
                 require(method_lines is not None and len(method.findall("lines")) == 1, "Missing/repeated XML method lines")
-                method_inventory.update(check_lines(method_lines, method=True,
-                    transform=key == ("jyppx::liuding::Sha256::Impl::transform", "(std::byte const*)")))
+                method_inventory.update(check_lines(method_lines, method_identity=key))
             # Template instantiations may legitimately have different hits at
             # the same source line. Check every record rather than requiring
             # a false equality between method and aggregate counts.

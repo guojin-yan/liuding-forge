@@ -35,8 +35,9 @@ def record(tag: int, raw: bytes) -> bytes:
     return words(tag, len(raw) // 4) + raw
 
 
-def notes_bytes(*, stamp: int = 73, source: str = "/fixture/src/jyppx/example.cpp") -> bytes:
-    function = words(11, 22, 33) + string("example") + words(0) + string(source) + words(1, 1, 3, 1)
+def notes_bytes(*, stamp: int = 73, source: str = "/fixture/src/jyppx/example.cpp",
+                name: str = "example") -> bytes:
+    function = words(11, 22, 33) + string(name) + words(0) + string(source) + words(1, 1, 3, 1)
     return (b"oncg*41B" + words(stamp) + string("/fixture/build") + words(1)
             + record(guard.FUNCTION, function) + record(guard.BLOCKS, words(3))
             + record(guard.ARCS, words(0, 2, 4)) + record(guard.ARCS, words(2, 1, 1))
@@ -115,6 +116,18 @@ class CoverageHitsTest(unittest.TestCase):
         self.data.write_bytes(data_bytes())
         with self.assertRaisesRegex(ValueError, "changed"):
             guard.read_receipt(self.receipt)
+
+    def test_changed_sha_source_uses_ordinary_bounds_even_with_a_matching_symbol(self) -> None:
+        source = self.root / guard.SHA_SOURCE
+        source.parent.mkdir(parents=True)
+        source.write_text("// Synthetic replacement for the reviewed SHA implementation.\n", encoding="utf-8")
+        self.note.write_bytes(notes_bytes(source=str(source), name=next(iter(guard.SHA_GRAPHS))))
+        receipt = self.receipt_file()
+        self.assertIsNone(receipt["sha"])
+        self.assertEqual(receipt["parser_threshold"], guard.HIT_BOUND)
+        self.data.write_bytes(data_bytes(guard.HIT_BOUND))
+        with self.assertRaisesRegex(ValueError, "Raw arc exceeds ordinary bound"):
+            self.receipt_file()
 
     def test_corrupt_raw_records_are_rejected(self) -> None:
         good = data_bytes()
@@ -349,6 +362,33 @@ class CoverageHitsTest(unittest.TestCase):
                          {"origin": 2, "target": 1, "flags": 4}, {"origin": 3, "target": 1, "flags": 4}]
         with self.assertRaisesRegex(ValueError, "Derived non-SHA"):
             guard.ordinary_flow_bound(notes, {"functions": {11: {"arcs": [guard.HIT_BOUND - 1, 1]}}}, admitted_sha=False)
+
+    def test_native_high_count_requires_exact_raw_value_and_native_method(self) -> None:
+        receipt = self.receipt_file()
+        hits = str(guard.HIT_BOUND + 32)
+        receipt["sha"] = {"dispatch": True, "expected_lines": {"89": int(hits)}}
+        receipt["sources"][guard.SHA_SOURCE] = {"lines": 242}
+        root = ET.Element("coverage", {"lines-valid": "1", "lines-covered": "1"})
+        classes = ET.SubElement(ET.SubElement(ET.SubElement(root, "packages"), "package"), "classes")
+        source = ET.SubElement(classes, "class", filename=guard.SHA_SOURCE)
+        method = ET.SubElement(ET.SubElement(source, "methods"), "method",
+                               name="(anonymous namespace)::native_sha256_compress",
+                               signature="(unsigned int*, std::byte const*, unsigned int const*)")
+        method_line = ET.SubElement(ET.SubElement(method, "lines"), "line", number="89", hits=hits)
+        class_line = ET.SubElement(ET.SubElement(source, "lines"), "line", number="89", hits=hits)
+        with patch.object(guard, "read_receipt", return_value=receipt):
+            self.assertTrue(self.check_xml(root)["passed"])
+            class_line.set("hits", str(int(hits) + 1))
+            with self.assertRaisesRegex(ValueError, "exact raw loop count"):
+                self.check_xml(root)
+            class_line.set("hits", hits)
+            method.set("name", "jyppx::liuding::Sha256::Impl::transform")
+            with self.assertRaisesRegex(ValueError, "unknown XML method"):
+                self.check_xml(root)
+            method_line.set("number", "90")
+            class_line.set("number", "90")
+            with self.assertRaisesRegex(ValueError, "Unreviewed high XML hit"):
+                self.check_xml(root)
 
     def test_entities_and_empty_documents_reject(self) -> None:
         self.receipt_file()
