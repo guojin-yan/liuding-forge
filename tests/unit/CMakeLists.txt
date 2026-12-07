@@ -1096,6 +1096,8 @@ if(TARGET jyppx::liuding::models_ocr)
         COMMAND jyppx_test_ppocrv6_tiny_rec --gtest_filter=PpOcrTiny.PaddleNrtrTraining)
     if(JYPPX_LIUDING_OCR_OPENCV)
         target_compile_definitions(jyppx_test_ppocrv6_tiny_rec PRIVATE JYPPX_TEST_OCR_PIPELINE)
+        add_test(NAME PpOcrTinyDetectionPreprocessing
+            COMMAND jyppx_test_ppocrv6_tiny_rec --gtest_filter=PpOcrTiny.DetectionPreprocessing)
         add_test(NAME PpOcrTinyDetectionTraining
             COMMAND jyppx_test_ppocrv6_tiny_rec --gtest_filter=PpOcrTiny.DetectionTraining)
         if(TARGET jyppx_vision_cli AND Python3_Interpreter_FOUND)

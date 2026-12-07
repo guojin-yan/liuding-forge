@@ -64,12 +64,23 @@ Tensor float_chw(cv::Mat& image) {
 Tensor prepare_detection(const cv::Mat& rgb, cv::Size canvas) {
   cv::Mat resized;
   cv::resize(rgb, resized, canvas);
-  cv::Mat bgr;
-  cv::cvtColor(resized, bgr, cv::COLOR_RGB2BGR);
-  bgr.convertTo(bgr, CV_32FC3, 1.0 / 255.0);
+  auto normalized = torch::empty({3, canvas.height, canvas.width}, torch::kFloat32);
+  auto* pixels = normalized.data_ptr<float>();
+  const auto plane_size = static_cast<std::size_t>(canvas.height) * canvas.width;
+  constexpr int rows_per_chunk = 64;
+  cv::Mat interleaved;
+  for (int first = 0; first < canvas.height; first += rows_per_chunk) {
+    const int end = std::min(first + rows_per_chunk, canvas.height);
+    resized.rowRange(first, end).convertTo(interleaved, CV_32FC3, 1.0 / 255.0);
+    auto* start = pixels + static_cast<std::size_t>(first) * canvas.width;
+    // Split RGB directly into the three BGR planes of the output tensor.
+    cv::Mat planes[]{cv::Mat(end - first, canvas.width, CV_32FC1, start + 2 * plane_size),
+                     cv::Mat(end - first, canvas.width, CV_32FC1, start + plane_size),
+                     cv::Mat(end - first, canvas.width, CV_32FC1, start)};
+    cv::split(interleaved, planes);
+  }
   const auto mean = torch::tensor({0.485F, 0.456F, 0.406F}).view({3, 1, 1});
   const auto stddev = torch::tensor({0.229F, 0.224F, 0.225F}).view({3, 1, 1});
-  auto normalized = float_chw(bgr);
   normalized.sub_(mean).div_(stddev);
   return normalized;
 }

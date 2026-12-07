@@ -157,6 +157,25 @@ TEST(PpOcrTiny, PaddleNrtrTraining) {
 }
 
 #ifdef JYPPX_TEST_OCR_PIPELINE
+TEST(PpOcrTiny, DetectionPreprocessing) {
+  constexpr int height = 96;
+  constexpr int width = 32;
+  const auto rgb = torch::zeros({width, height, 3}, torch::kUInt8).transpose(0, 1);
+  rgb.select(2, 0).fill_(255);
+  rgb.select(0, 64).select(1, 0).zero_();
+  rgb.select(0, 95).select(1, 2).fill_(255);
+
+  const auto actual = prepare_ocr_detection(rgb, height, width);
+  auto expected = torch::zeros({3, height, width}, torch::kFloat32);
+  expected.select(0, 2).fill_(1);
+  expected.select(0, 2).select(0, 64).zero_();
+  expected.select(0, 0).select(0, 95).fill_(1);
+  expected.sub_(torch::tensor({0.485F, 0.456F, 0.406F}).view({3, 1, 1}));
+  expected.div_(torch::tensor({0.229F, 0.224F, 0.225F}).view({3, 1, 1}));
+  EXPECT_TRUE(actual.is_contiguous());
+  EXPECT_TRUE(torch::equal(actual, expected));
+}
+
 TEST(PpOcrTiny, DetectionTraining) {
   at::set_num_threads(1);
   torch::manual_seed(72);
