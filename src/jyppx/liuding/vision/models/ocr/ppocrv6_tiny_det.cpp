@@ -96,21 +96,17 @@ struct PpOcrV6TinyDetImpl::Impl {
   }
 
   Tensor run(const Tensor& images) {
-    const auto first = stem_first(images).relu();
-    const auto pad = [](const Tensor& value) {
-      return torch::constant_pad_nd(value, {0, 1, 0, 1}, 0);
-    };
-    const auto pool = torch::max_pool2d(pad(first), {2, 2}, {1, 1});
-    const auto branch = stem_expand(pad(stem_reduce(pad(first)).relu())).relu();
-    auto value = stem_output(stem_mix(torch::cat({pool, branch}, 1)).relu()).relu();
     std::array<Tensor, 4> lateral;
-    std::size_t next_stage = 0;
-    for (std::size_t i = 0; i < blocks.size(); ++i) {
-      value = blocks[i].forward(value);
-      if (i + 1 == kStageEnds[next_stage]) {
-        auto& level = levels[next_stage];
-        auto projection = level.lateral(value);
-        lateral[next_stage++] = projection + level.lateral_gate.forward(projection);
+    {
+      auto value = stem(images);
+      std::size_t next_stage = 0;
+      for (std::size_t i = 0; i < blocks.size(); ++i) {
+        value = blocks[i].forward(value);
+        if (i + 1 == kStageEnds[next_stage]) {
+          auto& level = levels[next_stage];
+          auto projection = level.lateral(value);
+          lateral[next_stage++] = projection + level.lateral_gate.forward(projection);
+        }
       }
     }
     for (std::size_t i = lateral.size() - 1; i > 0; --i) {
@@ -123,8 +119,21 @@ struct PpOcrV6TinyDetImpl::Impl {
       auto projection = level.project(level.depthwise(lateral[i]));
       auto output = projection + level.output_gate.forward(projection);
       pyramid.push_back(i == 0 ? output : upsample(output, lateral[0]));
+      lateral[i].reset();
     }
-    return head_up2(head_up1(head(torch::cat(pyramid, 1)).relu()).relu()).sigmoid();
+    const auto features = torch::cat(pyramid, 1);
+    pyramid.clear();
+    return head_up2(head_up1(head(features).relu()).relu()).sigmoid();
+  }
+
+  Tensor stem(const Tensor& images) {
+    const auto first = stem_first(images).relu();
+    const auto pad = [](const Tensor& value) {
+      return torch::constant_pad_nd(value, {0, 1, 0, 1}, 0);
+    };
+    const auto pool = torch::max_pool2d(pad(first), {2, 2}, {1, 1});
+    const auto branch = stem_expand(pad(stem_reduce(pad(first)).relu())).relu();
+    return stem_output(stem_mix(torch::cat({pool, branch}, 1)).relu()).relu();
   }
 
   torch::nn::Conv2d stem_first{nullptr}, stem_reduce{nullptr}, stem_expand{nullptr};
