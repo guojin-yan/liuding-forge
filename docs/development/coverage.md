@@ -19,7 +19,9 @@ owner audit 的 exit 0 仅表示静态归属有效，输出明确包含 `coverag
 
 Linux lane 使用 `v1-selected-cpu`，显式开启 Core/interop/data/nn/optim/training/experiment、data_image/vision_render/models/serving、onnx_export/onnx_runtime/onnx_serving、bundle_signing、telemetry_native/telemetry_http 和 tools。此 profile 对应已有数值基线的 19 个 owner，Windows 专用 WinHTTP 源码保持属于 telemetry_http，Linux 只编译其 curl 路径。MIGraphX runtime/serving、OCR/RCNN/extended/YOLO 模型以及 vision ops/tasks 需要在包含其组件的配置中采集基线。Windows、声明 CUDA、实际网络、任务质量和资源资格分别验收。
 
-本 Linux 采集 profile 的 ONNX 导出要求精确 LibTorch 2.14.1，旧 2.5.1 CPU coverage 不能冒充本 profile。ORT、签名 OpenSSL、nanopb、Linux 系统 curl 以及图像依赖均由协调者先盘点并提供显式的已审阅依赖输入。lane 不猜 SDK 根、版本或摘要，也不会因缺输入静默关闭组件。
+该 profile 的 ONNX 导出要求 LibTorch 2.14.1。手动 CI 作业使用 Ubuntu 22.04、GCC/gcov 11.4 和 gcovr 8.6。CI 在配置前按依赖清单核对归档 SHA-256，准备 ORT 1.23.2、静态 OpenSSL 3.5.9、nanopb 和五个 FetchContent 源码树。curl 取自 Ubuntu 系统 SDK，作业输出包版本，CMake 缓存记录实际库和版本头的摘要。作业即使因测试或覆盖率策略失败也上传已有报告。[CI 依赖准备脚本](../../scripts/validation/stage-coverage-ci.sh)
+
+本机或测试机采集时，先准备依赖并提供显式输入。`data_image` 要求将锁定的 tinyxml2 和 yaml-cpp 归档放到 `third_party/downloads/`，在初始缓存中以 `FETCHCONTENT_SOURCE_DIR_JYPPX_IMAGE_TINYXML2` 和 `FETCHCONTENT_SOURCE_DIR_JYPPX_IMAGE_YAML` 提供对应的已展开源码。
 
 ```bash
 export CMAKE_PREFIX_PATH='<已审阅的绝对 LibTorch 路径>'

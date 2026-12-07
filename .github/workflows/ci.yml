@@ -149,44 +149,57 @@ jobs:
           if-no-files-found: ignore
 
   coverage:
-    name: Ubuntu / coverage
-    runs-on: ubuntu-latest
+    name: Ubuntu 22.04 / selected CPU coverage
+    runs-on: ubuntu-22.04
+    timeout-minutes: 150
+    permissions:
+      contents: read
+    env:
+      CC: /usr/bin/gcc-11
+      CXX: /usr/bin/g++-11
+      GCOV: /usr/bin/gcov-11
+      CMAKE_GENERATOR: Ninja
     steps:
       - uses: actions/checkout@v4
 
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
-          python-version: '3.x'
+          python-version: '3.11'
 
       - name: Install coverage tools
+        shell: bash
         run: |
-          python -m pip install 'gcovr==8.6'
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-11 g++-11 libcurl4-openssl-dev ninja-build
+          test "$("$CC" -dumpfullversion)" = 11.4.0
+          test "$("$CXX" -dumpfullversion)" = 11.4.0
+          python3 -m pip install 'gcovr==8.6'
+          dpkg-query -W gcc-11 g++-11 libcurl4 libcurl4-openssl-dev
 
-      - name: Validate dependency inputs
-        run: |
-          python scripts/validation/compatibility.py --file compatibility.json --validate
-          python scripts/validation/dependency_manifest.py --file dependency-manifest.json
-          echo "LIBTORCH_VERSION=$(python scripts/validation/compatibility.py --file compatibility.json --version compatibility_candidate)" >> "$GITHUB_ENV"
-
-      - name: Download LibTorch (CPU)
-        run: |
-          curl -L --retry 3 -o libtorch.zip \
-            "https://download.pytorch.org/libtorch/cpu/libtorch-cxx11-abi-shared-with-deps-${LIBTORCH_VERSION}%2Bcpu.zip"
-          mkdir -p "$GITHUB_WORKSPACE/libtorch-install"
-          unzip -q libtorch.zip -d "$GITHUB_WORKSPACE/libtorch-install"
+      - name: Stage locked coverage dependencies
+        shell: bash
+        run: bash scripts/validation/stage-coverage-ci.sh "$RUNNER_TEMP/coverage-deps"
 
       - name: Configure, build, test, and collect coverage
-        env:
-          CMAKE_PREFIX_PATH: ${{ github.workspace }}/libtorch-install/libtorch
-          LD_LIBRARY_PATH: ${{ github.workspace }}/libtorch-install/libtorch/lib
-        run: bash scripts/validation/run-coverage.sh
+        shell: bash
+        run: |
+          deps="$RUNNER_TEMP/coverage-deps"
+          export CMAKE_PREFIX_PATH="$deps/libtorch"
+          export LD_LIBRARY_PATH="$CMAKE_PREFIX_PATH/lib"
+          export JYPPX_COVERAGE_DEPENDENCY_CACHE="$deps/dependencies.cmake"
+          export JYPPX_COVERAGE_OFFLINE_INPUTS="$deps/offline-inputs.json"
+          export JYPPX_COVERAGE_DEPENDENCY_CACHE_SHA256="$(cat "$deps/dependencies.sha256")"
+          export JYPPX_COVERAGE_OFFLINE_INPUTS_SHA256="$(cat "$deps/offline-inputs.sha256")"
+          bash scripts/validation/run-coverage.sh
 
       - name: Upload coverage report
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: coverage-${{ github.sha }}
           path: out/coverage/linux/report
+          if-no-files-found: ignore
 
   sanitizer:
     name: Ubuntu / ASan + UBSan
