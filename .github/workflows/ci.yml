@@ -4,6 +4,49 @@ on:
   workflow_dispatch:
 
 jobs:
+  upstream-stable-cpu:
+    name: Ubuntu 24.04 / upstream stable LibTorch CPU
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Stage locked LibTorch and GoogleTest
+        shell: bash
+        run: |
+          set -euo pipefail
+          stable_version=$(python3 -B scripts/validation/compatibility.py --version upstream_stable_candidate)
+          python3 -B scripts/validation/dependency_manifest.py --file dependency-manifest.json
+          jq -er --arg version "$stable_version+cpu" '
+            def asset: [.id, .source.url, .integrity.sha256] | @tsv;
+            [ .dependencies[] | select(.id == "libtorch-upstream-stable-linux-cpu" and .version == $version) ] as $torch
+            | [ .dependencies[] | select(.id == "googletest") ] as $gtest
+            | if ($torch | length) == 1 and ($gtest | length) == 1
+              then ($torch[0], $gtest[0]) | asset
+              else error("missing locked upstream CPU dependencies")
+              end
+          ' dependency-manifest.json > "$RUNNER_TEMP/stable-cpu-inputs.tsv"
+          mkdir -p "$RUNNER_TEMP/stable-cpu-deps"
+          while IFS=$'\t' read -r id url sha256; do
+            archive="$RUNNER_TEMP/stable-cpu-deps/$id.zip"
+            curl --fail --location --retry 3 --output "$archive" "$url"
+            printf '%s  %s\n' "$sha256" "$archive" | sha256sum --check --strict
+            unzip -q "$archive" -d "$RUNNER_TEMP/stable-cpu-deps/$id"
+          done < "$RUNNER_TEMP/stable-cpu-inputs.tsv"
+
+      - name: Build, test and consume the installed package
+        shell: bash
+        env:
+          CC: /usr/bin/gcc-13
+          CXX: /usr/bin/g++-13
+        run: |
+          bash scripts/validation/run-stable-cpu.sh \
+            "$RUNNER_TEMP/stable-cpu-deps/libtorch-upstream-stable-linux-cpu/libtorch" \
+            "$RUNNER_TEMP/stable-cpu-deps/googletest/googletest-1.14.0" \
+            "$GITHUB_WORKSPACE/out/build/ci-upstream-stable-cpu"
+
   build-and-test:
     name: ${{ matrix.os }} / ${{ matrix.build_type }}
     strategy:

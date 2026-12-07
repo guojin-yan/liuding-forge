@@ -108,7 +108,7 @@ DINOv2-small 真实首批次对照可显式设置 `JYPPX_LIUDING_DINOV2_REAL_FIR
 
 当前主线为 `main`。提交前检查差异，只包含当前任务的文件，并补齐必要验证和用户可见变更的 [CHANGELOG.md](CHANGELOG.md)。提交消息采用 `feat(scope): ...`、`fix(scope): ...`、`docs(scope): ...` 等明确形式；交付说明先写解决的问题与结果，再写验证和限制。
 
-GitHub 工作流当前只通过 `workflow_dispatch` 手动触发，开发期推送不自动运行 Actions。正式发布另需完成 [发布流程](docs/development/releasing.md) 中的支持矩阵、安全、制品和升级回退验收。
+推送到 `main` 或提交以 `main` 为目标的 PR 会自动检查发布元数据及源码覆盖率归属。构建矩阵和基准测试通过 `workflow_dispatch` 手动触发。构建矩阵同时运行历史兼容配置和 Ubuntu 24.04 上的官方稳定版 LibTorch CPU 核心、优化器及安装消费检查。正式发布另需完成 [发布流程](docs/development/releasing.md) 中的支持矩阵、安全、制品和升级回退验收。
 
 ## 贡献许可
 
