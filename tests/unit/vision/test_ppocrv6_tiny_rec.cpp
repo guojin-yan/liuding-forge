@@ -176,6 +176,26 @@ TEST(PpOcrTiny, DetectionPreprocessing) {
   EXPECT_TRUE(torch::equal(actual, expected));
 }
 
+TEST(PpOcrTiny, RecognitionPreprocessing) {
+  constexpr int height = 32;
+  constexpr int width = 5;
+  const auto rgb = torch::zeros({height, 2, 3}, torch::kUInt8).narrow(1, 0, 1);
+  rgb.select(2, 0).fill_(255);
+  rgb.select(2, 1).slice(0, height / 2).fill_(255);
+  rgb.select(0, height - 1).select(0, 0).copy_(torch::tensor({0, 255, 255}, torch::kUInt8));
+
+  const auto actual = prepare_ocr_line(rgb, width, height);
+  auto expected = torch::full({3, height}, -1.0F, torch::kFloat32);
+  expected[0][height - 1].fill_(1);
+  expected[1].slice(0, height / 2).fill_(1);
+  expected[2].slice(0, 0, height - 1).fill_(1);
+
+  ASSERT_EQ(actual.sizes(), (torch::IntArrayRef{3, height, width}));
+  EXPECT_TRUE(actual.is_contiguous());
+  EXPECT_TRUE(torch::allclose(actual.select(2, 0), expected, 0.0, 2e-7));
+  EXPECT_EQ(actual.slice(2, 1).count_nonzero().item<std::int64_t>(), 0);
+}
+
 TEST(PpOcrTiny, DetectionTraining) {
   at::set_num_threads(1);
   torch::manual_seed(72);

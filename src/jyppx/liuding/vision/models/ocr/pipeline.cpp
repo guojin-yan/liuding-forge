@@ -56,9 +56,13 @@ void validate_rgb(const Tensor& image) {
   }
 }
 
-Tensor float_chw(cv::Mat& image) {
-  return torch::from_blob(image.data, {image.rows, image.cols, 3}, torch::kFloat32)
-      .permute({2, 0, 1}).contiguous();
+void split_rgb_into_bgr_planes(const cv::Mat& rgb, float* start, std::size_t plane_size,
+                               std::size_t row_width) {
+  const auto step = row_width * sizeof(float);
+  cv::Mat planes[]{cv::Mat(rgb.rows, rgb.cols, CV_32FC1, start + 2 * plane_size, step),
+                   cv::Mat(rgb.rows, rgb.cols, CV_32FC1, start + plane_size, step),
+                   cv::Mat(rgb.rows, rgb.cols, CV_32FC1, start, step)};
+  cv::split(rgb, planes);
 }
 
 Tensor prepare_detection(const cv::Mat& rgb, cv::Size canvas) {
@@ -72,12 +76,8 @@ Tensor prepare_detection(const cv::Mat& rgb, cv::Size canvas) {
   for (int first = 0; first < canvas.height; first += rows_per_chunk) {
     const int end = std::min(first + rows_per_chunk, canvas.height);
     resized.rowRange(first, end).convertTo(interleaved, CV_32FC3, 1.0 / 255.0);
-    auto* start = pixels + static_cast<std::size_t>(first) * canvas.width;
-    // Split RGB directly into the three BGR planes of the output tensor.
-    cv::Mat planes[]{cv::Mat(end - first, canvas.width, CV_32FC1, start + 2 * plane_size),
-                     cv::Mat(end - first, canvas.width, CV_32FC1, start + plane_size),
-                     cv::Mat(end - first, canvas.width, CV_32FC1, start)};
-    cv::split(interleaved, planes);
+    split_rgb_into_bgr_planes(interleaved, pixels + static_cast<std::size_t>(first) * canvas.width,
+                              plane_size, canvas.width);
   }
   const auto mean = torch::tensor({0.485F, 0.456F, 0.406F}).view({3, 1, 1});
   const auto stddev = torch::tensor({0.229F, 0.224F, 0.225F}).view({3, 1, 1});
@@ -220,24 +220,39 @@ int resized_line_width(const cv::Mat& crop, int height) {
   return static_cast<int>(std::ceil(static_cast<double>(height) * crop.cols / crop.rows));
 }
 
-Tensor prepare_line(const cv::Mat& crop, int height, int width) {
+cv::Mat resize_line(const cv::Mat& crop, int height, int width) {
   const auto actual = std::min(width, resized_line_width(crop, height));
   cv::Mat resized;
   cv::resize(crop, resized, {actual, height});
-  cv::Mat bgr;
-  cv::cvtColor(resized, bgr, cv::COLOR_RGB2BGR);
-  bgr.convertTo(bgr, CV_32FC3, 1.0 / 127.5, -1.0);
-  auto canvas = torch::zeros({3, height, width}, torch::kFloat32);
-  canvas.narrow(2, 0, actual).copy_(float_chw(bgr));
-  return canvas;
+  return resized;
+}
+
+void write_line(const cv::Mat& resized, const Tensor& canvas, cv::Mat& interleaved) {
+  const auto width = static_cast<std::size_t>(canvas.size(2));
+  resized.convertTo(interleaved, CV_32FC3, 1.0 / 127.5, -1.0);
+  split_rgb_into_bgr_planes(interleaved, canvas.data_ptr<float>(), resized.rows * width, width);
+  if (resized.cols < canvas.size(2)) {
+    canvas.narrow(2, resized.cols, canvas.size(2) - resized.cols).zero_();
+  }
 }
 
 struct PreparedLine {
   std::size_t index;
-  Tensor input;
+  cv::Mat resized_rgb;
   cv::Size crop;
   int resized_width;
 };
+
+Tensor prepare_line_batch(std::vector<PreparedLine>& items, int width) {
+  auto input = torch::empty({static_cast<std::int64_t>(items.size()), 3, kTextHeight, width},
+                            torch::kFloat32);
+  cv::Mat interleaved;
+  for (std::size_t j = 0; j < items.size(); ++j) {
+    write_line(items[j].resized_rgb, input.select(0, j), interleaved);
+    items[j].resized_rgb.release();
+  }
+  return input;
+}
 
 std::vector<OcrLine> split_words(const OcrLine& line, const PreparedLine& prepared,
                                  const Tensor& probabilities, std::int64_t space_token,
@@ -317,7 +332,11 @@ Tensor prepare_ocr_line(const Tensor& rgb_line, int canvas_width, int height) {
     throw InvalidArgument("Invalid OCR text line canvas size");
   }
   const auto source = rgb_line.contiguous();
-  return prepare_line(rgb_view(source), height, canvas_width);
+  const auto resized = resize_line(rgb_view(source), height, canvas_width);
+  auto canvas = torch::empty({3, height, canvas_width}, torch::kFloat32);
+  cv::Mat interleaved;
+  write_line(resized, canvas, interleaved);
+  return canvas;
 }
 
 Tensor prepare_ocr_detection(const Tensor& rgb_image, int height, int width) {
@@ -504,14 +523,12 @@ std::vector<OcrLine> PpOcrV6TinyPipeline::recognize(const Tensor& rgb_image) {
       if (crop.empty()) continue;
       const auto actual = resized_line_width(crop, kTextHeight);
       const auto width = std::clamp(actual, 320, kMaxTextWidth);
-      batches[width].push_back({i, prepare_line(crop, kTextHeight, width), crop.size(),
-                                rotated ? 0 : std::min(actual, width)});
+      auto resized = resize_line(crop, kTextHeight, width);
+      const int resized_width = rotated ? 0 : resized.cols;
+      batches[width].push_back({i, std::move(resized), crop.size(), resized_width});
     }
-    for (const auto& [width, items] : batches) {
-      std::vector<Tensor> rows;
-      rows.reserve(items.size());
-      for (const auto& item : items) rows.push_back(item.input);
-      const auto batch = torch::stack(rows).to(device_);
+    for (auto& [width, items] : batches) {
+      const auto batch = prepare_line_batch(items, width).to(device_);
       const auto probabilities = std::visit([&](auto& model) {
         if constexpr (std::is_same_v<std::decay_t<decltype(model)>, PpOcrV6TinyRec>)
           return model->forward(batch);
