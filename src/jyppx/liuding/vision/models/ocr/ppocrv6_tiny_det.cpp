@@ -2,15 +2,53 @@
 // Product: 六丁炼算 (Liuding Forge)
 // Project alias: JYPPX Training Framework
 // Licensed under the Apache License, Version 2.0.
+#include "detector_stem_pool.hpp"
 #include "lcnet_deploy.hpp"
 
 #include <jyppx/liuding/foundation/sha256.hpp>
 #include <jyppx/liuding/vision/models/ocr/ppocrv6_tiny_det.hpp>
 
+#include <ATen/Parallel.h>
+#include <c10/core/InferenceMode.h>
+
 #include <array>
+#include <cmath>
 #include <vector>
 
 namespace jyppx::liuding::models::ocr {
+
+Tensor detail::detector_stem_pool(const Tensor& padded) {
+  if (!c10::InferenceMode::is_enabled() || !padded.device().is_cpu() || padded.size(0) != 1 ||
+      padded.scalar_type() != torch::kFloat32 || !padded.is_contiguous()) {
+    return torch::max_pool2d(padded, {2, 2}, {1, 1});
+  }
+
+  const auto input_height = padded.size(2);
+  const auto input_width = padded.size(3);
+  const auto height = input_height - 1;
+  const auto width = input_width - 1;
+  auto values = torch::empty({1, padded.size(1), height, width}, padded.options());
+  const auto* source = padded.const_data_ptr<float>();
+  auto* destination = values.data_ptr<float>();
+  // Match CPU max pooling's first finite tie and last NaN in window order.
+  const auto choose = [](float previous, float next) {
+    return next > previous || std::isnan(next) ? next : previous;
+  };
+  at::parallel_for(0, padded.size(1) * height, 16, [&](std::int64_t begin, std::int64_t end) {
+    for (auto row = begin; row < end; ++row) {
+      const auto* top = source + ((row / height) * input_height + row % height) * input_width;
+      const auto* bottom = top + input_width;
+      auto* output = destination + row * width;
+      for (std::int64_t col = 0; col < width; ++col) {
+        auto value = choose(top[col], top[col + 1]);
+        value = choose(value, bottom[col]);
+        output[col] = choose(value, bottom[col + 1]);
+      }
+    }
+  });
+  return values;
+}
+
 namespace {
 
 using detail::Block;
@@ -131,7 +169,7 @@ struct PpOcrV6TinyDetImpl::Impl {
     const auto pad = [](const Tensor& value) {
       return torch::constant_pad_nd(value, {0, 1, 0, 1}, 0);
     };
-    const auto pool = torch::max_pool2d(pad(first), {2, 2}, {1, 1});
+    const auto pool = detail::detector_stem_pool(pad(first));
     const auto branch = stem_expand(pad(stem_reduce(pad(first)).relu())).relu();
     return stem_output(stem_mix(torch::cat({pool, branch}, 1)).relu()).relu();
   }

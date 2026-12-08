@@ -5,6 +5,7 @@
 #include <jyppx/liuding/foundation/error.hpp>
 #include <jyppx/liuding/vision/models/ocr/pipeline.hpp>
 
+#include <c10/core/InferenceMode.h>
 #include <opencv2/geometry/2d.hpp>
 #include <opencv2/imgproc.hpp>
 
@@ -499,10 +500,15 @@ std::vector<OcrLine> PpOcrV6TinyPipeline::recognize(const Tensor& rgb_image) {
     const auto input = prepare_detection(
         detection_image, detection_canvas(detection_image, options_)).unsqueeze(0).to(device_);
     const auto shrink = std::visit([&](auto& model) {
-      if constexpr (std::is_same_v<std::decay_t<decltype(model)>, PpOcrV6TinyDet>)
+      if constexpr (std::is_same_v<std::decay_t<decltype(model)>, PpOcrV6TinyDet>) {
+        if (input.device().is_cpu()) {
+          c10::InferenceMode inference;
+          return model->forward(input);
+        }
         return model->forward(input);
-      else
+      } else {
         return model->detect(input).narrow(1, 0, 1);
+      }
     }, detector_);
     return regions(shrink, rgb.size(), options_);
   }();

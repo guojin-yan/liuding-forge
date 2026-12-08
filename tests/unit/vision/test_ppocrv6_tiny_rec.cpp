@@ -2,6 +2,8 @@
 // Product: 六丁炼算 (Liuding Forge)
 // Project alias: JYPPX Training Framework
 // Licensed under the Apache License, Version 2.0.
+#include "../../../src/jyppx/liuding/vision/models/ocr/detector_stem_pool.hpp"
+
 #include <jyppx/liuding/foundation/error.hpp>
 #include <jyppx/liuding/foundation/random.hpp>
 #include <jyppx/liuding/vision/models/ocr/det_training.hpp>
@@ -14,17 +16,19 @@
 
 #include <gtest/gtest.h>
 #include <ATen/Parallel.h>
+#include <c10/core/InferenceMode.h>
 #include <torch/optim/sgd.h>
 #include <torch/serialize/archive.h>
 
-#include <sstream>
+#include <bit>
+#include <cstring>
 #include <map>
+#include <sstream>
 
 #ifdef JYPPX_TEST_OCR_REFERENCE
 #include <jyppx/liuding/interop/safetensors.hpp>
 
 #include <array>
-#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <stdexcept>
@@ -32,6 +36,33 @@
 
 namespace jyppx::liuding::models::ocr {
 namespace {
+
+TEST(PpOcrTiny, DetectorStemPooling) {
+  constexpr auto nan_first = std::bit_cast<float>(std::uint32_t{0x7fc00001});
+  constexpr auto nan_last = std::bit_cast<float>(std::uint32_t{0x7fc00002});
+  const auto padded = torch::zeros({1, 3, 65, 37}, torch::kFloat32);
+  padded[0][0][0][0].fill_(nan_first);
+  padded[0][0][1][1].fill_(nan_last);
+  padded[0][1][0][0].fill_(-0.0F);
+  padded[0][2][63][35].fill_(1.0F);
+  {
+    const c10::InferenceMode inference;
+    for (const auto& input : {padded, padded.repeat({2, 1, 1, 1}),
+                              padded.contiguous(torch::MemoryFormat::ChannelsLast)}) {
+      const auto actual = detail::detector_stem_pool(input);
+      const auto expected = torch::max_pool2d(input, {2, 2}, {1, 1});
+      ASSERT_EQ(actual.strides(), expected.strides());
+      const auto contiguous = actual.contiguous();
+      EXPECT_EQ(std::memcmp(contiguous.const_data_ptr(), expected.contiguous().const_data_ptr(),
+                            contiguous.nbytes()), 0);
+    }
+  }
+
+  auto differentiable = torch::ones({1, 2, 5, 7}, torch::requires_grad());
+  detail::detector_stem_pool(differentiable).sum().backward();
+  ASSERT_TRUE(differentiable.grad().defined());
+  EXPECT_EQ(differentiable.grad().sum().item<float>(), 48.0F);
+}
 
 TEST(PpOcrTiny, RejectsUnpinnedAssets) {
   const std::span<const std::byte> empty{};

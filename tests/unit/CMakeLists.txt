@@ -1088,6 +1088,8 @@ if(TARGET jyppx::liuding::models_ocr)
         jyppx::liuding::models_ocr GTest::gtest_main)
     jyppx_apply_instrumentation(jyppx_test_ppocrv6_tiny_rec)
     jyppx_add_torch_runtime_dependency(jyppx_test_ppocrv6_tiny_rec)
+    add_test(NAME PpOcrTinyDetectorStemPooling
+        COMMAND jyppx_test_ppocrv6_tiny_rec --gtest_filter=PpOcrTiny.DetectorStemPooling)
     add_test(NAME PpOcrTinyRejectsUnpinnedAssets
         COMMAND jyppx_test_ppocrv6_tiny_rec --gtest_filter=PpOcrTiny.RejectsUnpinnedAssets)
     add_test(NAME PpOcrTinyRecognitionTraining
