@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+- PP-OCRv6 tiny 和 small 的 DB 检测训练使用 PaddleOCR 的二值化算式，缩小 FP32 饱和区附近的梯度差异。
+
 - PP-OCRv6 small 识别器支持原生 CTC 与 NRTR 训练、官方训练权重微调、Adam 检查点续训及裁片评估。
 
 - PP-OCRv6 small 识别训练配方支持 32、48、64 像素的固定输入高度，续训校验使用相同的高度。

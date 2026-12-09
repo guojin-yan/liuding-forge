@@ -81,6 +81,8 @@ liuding-forge-vision ocr-eval --manifest pages.json --det-weights det/inference.
 
 small 检测训练在 `"task":"det"` 的配方中指定 `"det_model":"ppocrv6_small_det"`。small 配方可使用 PaddleOCR v3.7.0 的 Adam 耦合 L2 系数 `1e-5` 和 EMA 衰减上限 `0.9997`。`ocr-train --resume` 要求配方、模型和训练图像身份一致。独立检测评估使用相同模型标识，可加载 small 检查点或固定部署权重，small DB 框阈值为 `0.45`。从随机初态训练 small 时使用 `ocr-train`，续训使用原生检查点。 [官方 small 训练配方](https://github.com/PaddlePaddle/PaddleOCR/blob/b03f46425e8ff4442b268ce449e3eef758146cd4/configs/det/PP-OCRv6/PP-OCRv6_small_det.yml)
 
+tiny 和 small 训练的主头与辅助头使用 PaddleOCR v3.7.0 的二值化算式 `1 / (1 + exp(-50 * (shrink - threshold)))`。旧检查点仍可加载，续训后新增更新使用此算式。 [固定 DB 头源码](https://github.com/PaddlePaddle/PaddleOCR/blob/b03f46425e8ff4442b268ce449e3eef758146cd4/ppocr/modeling/heads/det_db_head.py)
+
 ```powershell
 liuding-forge-vision ocr-train --recipe small-train.json --checkpoint pause.checkpoint --steps 500
 liuding-forge-vision ocr-train --recipe small-train.json --resume pause.checkpoint --checkpoint last.checkpoint --steps 250

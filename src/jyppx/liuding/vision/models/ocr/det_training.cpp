@@ -88,7 +88,9 @@ struct DbHead : torch::nn::Module {
     const auto s = shrink->forward(input);
     if (!is_training()) return s;
     const auto t = threshold->forward(input);
-    return torch::cat({s, t, (50 * (s - t)).sigmoid()}, 1);
+    // Match Paddle DB's derivative near saturation in FP32.
+    const auto binary = (1 + (-50 * (s - t)).exp()).reciprocal();
+    return torch::cat({s, t, binary}, 1);
   }
   std::shared_ptr<DbMap> shrink, threshold;
 };

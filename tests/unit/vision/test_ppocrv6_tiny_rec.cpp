@@ -292,6 +292,13 @@ void verify_detection_training(std::size_t expected_parameters) {
                                  duplicate(maps.threshold), duplicate(maps.threshold_mask)};
   auto optimizer = torch::optim::SGD(detector->parameters(), 1e-3);
   const auto output = detector->forward(images);
+  const auto verify_binary_map = [](const Tensor& map) {
+    const auto difference = map.select(1, 0) - map.select(1, 1);
+    const auto expected = (1 + (-50 * difference).exp()).reciprocal();
+    EXPECT_TRUE(torch::equal(map.select(1, 2), expected));
+  };
+  verify_binary_map(output.maps);
+  for (const auto& aux : output.auxiliary) verify_binary_map(aux);
   const DetectionLoss loss = ppocrv6_det_loss(output, targets);
   EXPECT_TRUE(loss.total.isfinite().item<bool>());
   EXPECT_GT(loss.main.item<float>(), 0);
