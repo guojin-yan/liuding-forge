@@ -119,6 +119,8 @@ small 识别配方用 `"task":"rec"` 与 `"rec_model":"ppocrv6_small_rec"`。其
 
 small 字典 `ppocrv6_dict.txt` 的原始 18,708 个条目按文件顺序，CTC 索引 0 为 blank，末尾追加 ASCII 空格。字典 SHA-256 为 `b5f2bfe2bdd9448429e3e82b51c789775d9b42f2403d082b00662eb77e401c5d`。固定训练权重为 124,912,348 字节，SHA-256 为 `25c9bd54b0e5900916e8bb6ada938abeffb1eac1baedac0ca54a45b1c9310825`。导入逐字段覆盖 422 个浮点状态并保留 58 个为零的原生 BN 计数器。PaddleOCR 固定源码和 small 模型卡使用 Apache-2.0。 [官方字典](https://github.com/PaddlePaddle/PaddleOCR/blob/b03f46425e8ff4442b268ce449e3eef758146cd4/ppocr/utils/dict/ppocrv6_dict.txt) · [small 训练权重](https://paddle-model-ecology.bj.bcebos.com/paddlex/official_pretrained_model/PP-OCRv6_small_rec_pretrained.pdparams) · [small 模型卡](https://huggingface.co/PaddlePaddle/PP-OCRv6_small_rec/tree/bd619643acac4b9650c040234da8d944476ee3f1)
 
+small 的 `ocr-train` 配方可将 `height` 设为 32、48 或 64，每次训练使用固定高度，默认 48。续训要求高度一致。`ocr-val` 的识别配方使用 48 像素高度，可评估这三种训练高度产生的检查点。
+
 ```powershell
 liuding-forge-vision ocr-train --recipe small-rec-train.json --init-weights PP-OCRv6_small_rec_pretrained.pdparams --checkpoint pause.checkpoint --steps 20
 liuding-forge-vision ocr-train --recipe small-rec-train.json --resume pause.checkpoint --checkpoint last.checkpoint

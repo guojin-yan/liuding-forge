@@ -96,6 +96,17 @@ def main():
             assert result.returncode != 0 and message in result.stdout, result.stdout
             assert not (root / "rejected.checkpoint").exists()
 
+        small_rec = dict(json.loads((root / "rec.json").read_bytes()),
+                         rec_model="ppocrv6_small_rec")
+        for height in (32, 64):
+            write("small-rec.json", dict(small_rec, height=height))
+            response = run(*validation, "--recipe", "small-rec.json")
+            assert response.returncode != 0 and "Invalid OCR recipe device, canvas" in response.stdout
+        write("small-rec.json", dict(small_rec, height=40))
+        response = run(*training, "--recipe", "small-rec.json")
+        assert response.returncode != 0 and "Invalid OCR recipe device, canvas" in response.stdout
+        assert not (root / "rejected.checkpoint").exists()
+
         def reject(command, recipe, output):
             result = run(*command, "--recipe", recipe, "--output", output)
             assert result.returncode != 0, (command, output, result.stdout)

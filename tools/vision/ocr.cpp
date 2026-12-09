@@ -217,7 +217,7 @@ bool parse_small_recognizer(const Json& json) {
   throw j::InvalidArgument("Unknown OCR recognition model");
 }
 
-Recipe parse_recipe(const fs::path& path, const Json& json) {
+Recipe parse_recipe(const fs::path& path, const Json& json, bool training) {
   fields(json, {"schema_version", "task", "manifest", "dictionary", "device",
                 "height", "width", "batch", "epochs", "seed", "learning_rate",
                 "l2", "ctc_l2", "ctc_hidden_l2", "nrtr_mode", "lr_schedule",
@@ -301,12 +301,14 @@ Recipe parse_recipe(const fs::path& path, const Json& json) {
   recipe.width = dimension("width", recipe.width);
   if (recipe.warmup_epochs > recipe.epochs)
     throw j::InvalidArgument("OCR warmup_epochs exceeds epochs");
+  const bool valid_rec_height = recipe.height == 48 ||
+      (training && small_rec && (recipe.height == 32 || recipe.height == 64));
   if ((!recipe.device.is_cpu() && !recipe.device.is_cuda()) ||
       recipe.batch == 0 || recipe.batch > 64 || recipe.epochs == 0 ||
       recipe.epochs > 10000 || !std::isfinite(recipe.learning_rate) ||
       recipe.learning_rate <= 0 ||
       (rec &&
-       (recipe.height != 48 || recipe.width < 32 || recipe.width > 3200)) ||
+       (!valid_rec_height || recipe.width < 32 || recipe.width > 3200)) ||
       (!rec &&
        (recipe.height < 64 || recipe.height > 4000 || recipe.height % 32 ||
         recipe.width < 64 || recipe.width > 4000 || recipe.width % 32))) {
@@ -985,7 +987,7 @@ Json train(const fs::path& path, const Json& specification,
            const fs::path& checkpoint, const fs::path& resume,
            const fs::path& initial_weights, std::uint64_t steps,
            const fs::path& output) {
-  const auto recipe = parse_recipe(path, specification);
+  const auto recipe = parse_recipe(path, specification, true);
   if (!initial_weights.empty() &&
       (!resume.empty() || recipe.nrtr_mode != o::PpOcrV6TinyNrtrMode::paddle_3_7)) {
     throw j::InvalidArgument(
@@ -1140,7 +1142,7 @@ Json train(const fs::path& path, const Json& specification,
 Json validate(const fs::path& path, const Json& specification,
               const fs::path& checkpoint, const fs::path& weights,
               const fs::path& output) {
-  const auto recipe = parse_recipe(path, specification);
+  const auto recipe = parse_recipe(path, specification, false);
   configure_cpu_inference(recipe.device);
   const auto data = load_dataset(recipe, output);
   torch::NoGradGuard guard;
