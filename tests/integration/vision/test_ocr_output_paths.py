@@ -106,6 +106,18 @@ def main():
         response = run(*training, "--recipe", "small-rec.json")
         assert response.returncode != 0 and "Invalid OCR recipe device, canvas" in response.stdout
         assert not (root / "rejected.checkpoint").exists()
+        for name, specification, message in (
+            ("tiny-multi.json", dict(json.loads((root / "rec.json").read_bytes()), rec_sampling="multi_scale"),
+             "OCR rec_sampling requires small recognition"),
+            ("small-multi-height.json", dict(small_rec, rec_sampling="multi_scale", height=32),
+             "OCR multi_scale recognition requires the default 48 x 320 canvas"),
+            ("small-multi-width.json", dict(small_rec, rec_sampling="multi_scale", width=256),
+             "OCR multi_scale recognition requires the default 48 x 320 canvas"),
+        ):
+            write(name, specification)
+            response = run(*training, "--recipe", name)
+            assert response.returncode != 0 and message in response.stdout, response.stdout
+            assert not (root / "rejected.checkpoint").exists()
 
         def reject(command, recipe, output):
             result = run(*command, "--recipe", recipe, "--output", output)

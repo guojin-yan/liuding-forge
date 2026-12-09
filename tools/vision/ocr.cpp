@@ -29,6 +29,7 @@
 #endif
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <fstream>
 #include <map>
@@ -153,6 +154,7 @@ struct Recipe {
   double ctc_hidden_l2;
   o::PpOcrV6TinyNrtrMode nrtr_mode;
   std::optional<double> paddle_ema_decay;
+  bool multi_scale_recognition;
 
   Json identity() const {
     Json result{{"task", recognition ? "rec" : "det"},
@@ -167,6 +169,7 @@ struct Recipe {
                  recognition ? j::sha256_hex(bytes(dictionary)) : ""}};
     if (small_detector) result["det_model"] = o::ppocrv6_small_det_name;
     if (small_recognizer) result["rec_model"] = o::ppocrv6_small_rec_name;
+    if (multi_scale_recognition) result["rec_sampling"] = "multi_scale";
     if (nrtr_mode == o::PpOcrV6TinyNrtrMode::paddle) result["nrtr_mode"] = "paddle";
     if (nrtr_mode == o::PpOcrV6TinyNrtrMode::paddle_3_7) result["nrtr_mode"] = "paddle_3_7";
     if (l2 != 0) result["l2"] = l2;
@@ -221,7 +224,8 @@ Recipe parse_recipe(const fs::path& path, const Json& json, bool training) {
   fields(json, {"schema_version", "task", "manifest", "dictionary", "device",
                 "height", "width", "batch", "epochs", "seed", "learning_rate",
                 "l2", "ctc_l2", "ctc_hidden_l2", "nrtr_mode", "lr_schedule",
-                "warmup_epochs", "paddle_ema_decay", "det_model", "rec_model"});
+                "warmup_epochs", "paddle_ema_decay", "det_model", "rec_model",
+                "rec_sampling"});
   const auto task = json.at("task").get<std::string>();
   if (json.at("schema_version") != 1 || (task != "rec" && task != "det"))
     throw j::InvalidArgument("Unsupported OCR recipe version or task");
@@ -243,6 +247,11 @@ Recipe parse_recipe(const fs::path& path, const Json& json, bool training) {
     throw j::InvalidArgument("OCR warmup_epochs requires paddle_cosine");
   const bool rec = task == "rec";
   const bool small_rec = parse_small_recognizer(json);
+  const auto sampling = json.find("rec_sampling");
+  if (sampling != json.end() &&
+      (!small_rec || (*sampling != "fixed" && *sampling != "multi_scale")))
+    throw j::InvalidArgument("OCR rec_sampling requires small recognition and fixed or multi_scale");
+  const bool multi_scale_rec = sampling != json.end() && *sampling == "multi_scale";
   if (!rec && json.contains("dictionary"))
     throw j::InvalidArgument("Detection recipe takes no dictionary");
   if (!rec && json.contains("nrtr_mode"))
@@ -289,7 +298,8 @@ Recipe parse_recipe(const fs::path& path, const Json& json, bool training) {
                 l2_coefficient("ctc_l2"),
                 l2_coefficient("ctc_hidden_l2"),
                 nrtr_mode,
-                parse_paddle_ema_decay(json)};
+                parse_paddle_ema_decay(json),
+                multi_scale_rec};
   const auto dimension = [&](const char* key, int default_value) {
     const auto value =
         json.value(key, static_cast<std::uint64_t>(default_value));
@@ -299,6 +309,8 @@ Recipe parse_recipe(const fs::path& path, const Json& json, bool training) {
   };
   recipe.height = dimension("height", recipe.height);
   recipe.width = dimension("width", recipe.width);
+  if (multi_scale_rec && (recipe.height != 48 || recipe.width != 320))
+    throw j::InvalidArgument("OCR multi_scale recognition requires the default 48 x 320 canvas");
   if (recipe.warmup_epochs > recipe.epochs)
     throw j::InvalidArgument("OCR warmup_epochs exceeds epochs");
   const bool valid_rec_height = recipe.height == 48 ||
@@ -503,6 +515,37 @@ std::vector<std::size_t> order(std::size_t size, std::uint64_t seed,
                    [&](auto a, auto b) { return keys[a] < keys[b]; });
   return indices;
 }
+
+struct RecognitionBatch {
+  int height;
+  std::size_t first;
+  std::size_t available;
+  std::size_t refill;
+};
+
+class MultiScaleRecognitionBatches {
+ public:
+  MultiScaleRecognitionBatches(std::size_t samples, std::size_t first_batch)
+      : samples_(samples), sizes_{first_batch, std::max<std::size_t>(1, first_batch * 32 / 48),
+                                 std::max<std::size_t>(1, first_batch * 32 / 64)},
+        cycle_size_(sizes_[0] + sizes_[1] + sizes_[2]) {}
+
+  std::size_t size() const { return ((samples_ + cycle_size_ - 1) / cycle_size_) * heights.size(); }
+
+  RecognitionBatch at(std::size_t index) const {
+    const auto scale = index % heights.size();
+    const std::array<std::size_t, 3> offsets{0, sizes_[0], sizes_[0] + sizes_[1]};
+    const auto first = std::min(samples_, index / heights.size() * cycle_size_ + offsets[scale]);
+    const auto available = std::min(sizes_[scale], samples_ - first);
+    return {heights[scale], first, available, std::min(sizes_[scale] - available, samples_)};
+  }
+
+ private:
+  static constexpr std::array heights{32, 48, 64};
+  std::size_t samples_;
+  std::array<std::size_t, 3> sizes_;
+  std::size_t cycle_size_;
+};
 
 j::interop::FileStateArchiveOptions archive_options(bool read_only, std::uint64_t state_bytes) {
   j::interop::FileStateArchiveOptions settings;
@@ -1005,7 +1048,9 @@ Json train(const fs::path& path, const Json& specification,
     throw j::InvalidArgument(
         "OCR checkpoint destination must be new or the selected resume "
         "checkpoint");
-  const auto batches = (data.entries.size() + recipe.batch - 1) / recipe.batch;
+  const MultiScaleRecognitionBatches scale_batches(data.entries.size(), recipe.batch);
+  const auto batches = recipe.multi_scale_recognition ? scale_batches.size()
+      : (data.entries.size() + recipe.batch - 1) / recipe.batch;
   const auto total = recipe.epochs * batches;
   const auto warmup = recipe.warmup_epochs * batches;
   const auto identity = recipe.identity();
@@ -1063,23 +1108,32 @@ Json train(const fs::path& path, const Json& specification,
   }
   const auto end = start + std::min(total - start, steps);
   std::vector<std::size_t> indices;
+  std::vector<std::size_t> batch_order;
+  std::uint64_t recognition_samples = 0;
   double last_loss = 0;
   double last_rate = recipe.learning_rate;
   for (auto step = start; step < end; ++step) {
     const auto epoch = step / batches;
-    if (indices.empty() || step % batches == 0)
+    const auto batch_index = step % batches;
+    if (indices.empty() || batch_index == 0) {
       indices = order(data.entries.size(), recipe.seed, epoch);
-    const auto first = (step % batches) * recipe.batch;
-    const auto stop = std::min(first + recipe.batch, data.entries.size());
+      if (recipe.multi_scale_recognition)
+        batch_order = order(batches, j::core::derive_seed(recipe.seed, 1), epoch);
+    }
+    const auto first = batch_index * recipe.batch;
+    const auto planned = recipe.multi_scale_recognition ? scale_batches.at(batch_order[batch_index])
+        : RecognitionBatch{recipe.height, first, std::min(recipe.batch, data.entries.size() - first), 0};
     std::vector<Tensor> images;
     std::vector<std::string> labels;
     std::vector<o::DetectionTargets> targets;
-    for (auto i = first; i < stop; ++i) {
-      const auto& sample = data.entries[indices[i]];
+    const auto count = planned.available + planned.refill;
+    for (std::size_t i = 0; i < count; ++i) {
+      const auto offset = i < planned.available ? planned.first + i : i - planned.available;
+      const auto& sample = data.entries[indices[offset]];
       const auto pixels = image(sample);
       if (recipe.recognition) {
         images.push_back(
-            o::prepare_ocr_line(pixels, recipe.width, recipe.height));
+            o::prepare_ocr_line(pixels, recipe.width, planned.height));
         labels.push_back(sample.text);
       } else {
         images.push_back(
@@ -1124,6 +1178,7 @@ Json train(const fs::path& path, const Json& specification,
     }
     optimizer.step();
     if (ema) ema->update(step);
+    if (recipe.multi_scale_recognition) recognition_samples += count;
   }
   Json metadata{{"recipe", identity},
                 {"dataset_sha256", data.identity},
@@ -1135,6 +1190,10 @@ Json train(const fs::path& path, const Json& specification,
   metadata["completed"] = end == total;
   metadata["last_loss"] = last_loss;
   metadata["updates"] = end - start;
+  if (recipe.multi_scale_recognition) {
+    metadata["batches_per_epoch"] = batches;
+    metadata["sample_visits"] = recognition_samples;
+  }
   if (recipe.paddle_cosine) metadata["last_learning_rate"] = last_rate;
   return metadata;
 }
