@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+- PP-OCRv6 small 识别微调支持冻结 PPLCNetV4 主干及其 BatchNorm 统计量，训练 CTC 和 NRTR 分支并支持检查点续训。
+
 - PP-OCRv6 small 识别支持可续训的多尺度批次，按画布面积调整各高度的批大小。
 
 - PP-OCRv6 tiny 和 small 的 DB 检测训练使用 PaddleOCR 的二值化算式，缩小 FP32 饱和区附近的梯度差异。

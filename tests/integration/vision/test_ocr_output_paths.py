@@ -113,6 +113,12 @@ def main():
              "OCR multi_scale recognition requires the default 48 x 320 canvas"),
             ("small-multi-width.json", dict(small_rec, rec_sampling="multi_scale", width=256),
              "OCR multi_scale recognition requires the default 48 x 320 canvas"),
+            ("tiny-frozen.json", dict(json.loads((root / "rec.json").read_bytes()), rec_freeze_backbone=True),
+             "OCR rec_freeze_backbone requires small recognition"),
+            ("small-frozen-type.json", dict(small_rec, rec_freeze_backbone="true"),
+             "OCR rec_freeze_backbone requires small recognition and a boolean"),
+            ("small-frozen-scratch.json", dict(small_rec, rec_freeze_backbone=True),
+             "OCR rec_freeze_backbone requires --init-weights or --resume"),
         ):
             write(name, specification)
             response = run(*training, "--recipe", name)

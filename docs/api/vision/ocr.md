@@ -125,6 +125,8 @@ small 的 `ocr-train` 配方可将 `height` 设为 32、48 或 64，每次训练
 
 设定 `"rec_sampling":"multi_scale"` 可让 small 在训练中使用宽 320、不同高度的批次。使用默认 48×320 配方画布，`batch` 表示 32 像素高的批大小。48 和 64 像素高的批大小按同一像素预算向下取整，最少为 1。每轮覆盖全部裁片，最后一组不足额时从该轮起点回填。样本与批次遵循原生种子对应的确定性顺序。学习率调度使用实际每轮批数，续训校验采样模式并恢复至下一批。报告的 `sample_visits` 含本次调用的重复访问，`batches_per_epoch` 为每轮更新数。`ocr-val` 统一使用 48×320。多尺度模式复用现行识别预处理，Paddle 的拼接和图像增强独立验证。 [官方采样器](https://github.com/PaddlePaddle/PaddleOCR/blob/b03f46425e8ff4442b268ce449e3eef758146cd4/ppocr/data/multi_scale_sampler.py)
 
+small 从固定官方权重微调时，可在训练配方中设定 `"rec_freeze_backbone":true`。PPLCNetV4 主干以评估模式执行，保留权重和 BatchNorm 统计量。Adam 只更新 LightSVTR CTC 与 NRTR 分支。首次运行提供 `--init-weights`，续训使用相同选项和 `--resume`，检查点保留完整识别模型供 `ocr-val` 使用。默认全量微调，省略此字段与设为 `false` 等效。
+
 ```powershell
 liuding-forge-vision ocr-train --recipe small-rec-train.json --init-weights PP-OCRv6_small_rec_pretrained.pdparams --checkpoint pause.checkpoint --steps 20
 liuding-forge-vision ocr-train --recipe small-rec-train.json --resume pause.checkpoint --checkpoint last.checkpoint

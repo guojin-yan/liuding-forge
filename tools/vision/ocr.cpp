@@ -155,6 +155,7 @@ struct Recipe {
   o::PpOcrV6TinyNrtrMode nrtr_mode;
   std::optional<double> paddle_ema_decay;
   bool multi_scale_recognition;
+  bool freeze_recognition_backbone;
 
   Json identity() const {
     Json result{{"task", recognition ? "rec" : "det"},
@@ -170,6 +171,7 @@ struct Recipe {
     if (small_detector) result["det_model"] = o::ppocrv6_small_det_name;
     if (small_recognizer) result["rec_model"] = o::ppocrv6_small_rec_name;
     if (multi_scale_recognition) result["rec_sampling"] = "multi_scale";
+    if (freeze_recognition_backbone) result["rec_freeze_backbone"] = true;
     if (nrtr_mode == o::PpOcrV6TinyNrtrMode::paddle) result["nrtr_mode"] = "paddle";
     if (nrtr_mode == o::PpOcrV6TinyNrtrMode::paddle_3_7) result["nrtr_mode"] = "paddle_3_7";
     if (l2 != 0) result["l2"] = l2;
@@ -225,7 +227,7 @@ Recipe parse_recipe(const fs::path& path, const Json& json, bool training) {
                 "height", "width", "batch", "epochs", "seed", "learning_rate",
                 "l2", "ctc_l2", "ctc_hidden_l2", "nrtr_mode", "lr_schedule",
                 "warmup_epochs", "paddle_ema_decay", "det_model", "rec_model",
-                "rec_sampling"});
+                "rec_sampling", "rec_freeze_backbone"});
   const auto task = json.at("task").get<std::string>();
   if (json.at("schema_version") != 1 || (task != "rec" && task != "det"))
     throw j::InvalidArgument("Unsupported OCR recipe version or task");
@@ -252,6 +254,9 @@ Recipe parse_recipe(const fs::path& path, const Json& json, bool training) {
       (!small_rec || (*sampling != "fixed" && *sampling != "multi_scale")))
     throw j::InvalidArgument("OCR rec_sampling requires small recognition and fixed or multi_scale");
   const bool multi_scale_rec = sampling != json.end() && *sampling == "multi_scale";
+  const auto freeze_backbone = json.find("rec_freeze_backbone");
+  if (freeze_backbone != json.end() && (!small_rec || !freeze_backbone->is_boolean()))
+    throw j::InvalidArgument("OCR rec_freeze_backbone requires small recognition and a boolean");
   if (!rec && json.contains("dictionary"))
     throw j::InvalidArgument("Detection recipe takes no dictionary");
   if (!rec && json.contains("nrtr_mode"))
@@ -299,7 +304,8 @@ Recipe parse_recipe(const fs::path& path, const Json& json, bool training) {
                 l2_coefficient("ctc_hidden_l2"),
                 nrtr_mode,
                 parse_paddle_ema_decay(json),
-                multi_scale_rec};
+                multi_scale_rec,
+                freeze_backbone != json.end() && freeze_backbone->get<bool>()};
   const auto dimension = [&](const char* key, int default_value) {
     const auto value =
         json.value(key, static_cast<std::uint64_t>(default_value));
@@ -613,9 +619,20 @@ class PaddleDetectionEma {
   Tensor values_;
 };
 
+void freeze_small_recognition_backbone(const Module& model) {
+  for (const auto& child : model->named_children()) {
+    if (!child.key().starts_with("stem") && !child.key().starts_with("block"))
+      continue;
+    child.value()->eval();
+    for (auto& parameter : child.value()->parameters())
+      parameter.requires_grad_(false);
+  }
+}
+
 torch::optim::Adam make_optimizer(const Module& model, const Recipe& recipe) {
   const auto options = torch::optim::AdamOptions(recipe.learning_rate);
-  if (recipe.l2 == 0 && recipe.ctc_l2 == 0 && recipe.ctc_hidden_l2 == 0)
+  if (!recipe.freeze_recognition_backbone && recipe.l2 == 0 &&
+      recipe.ctc_l2 == 0 && recipe.ctc_hidden_l2 == 0)
     return torch::optim::Adam(model->parameters(), options);
 
   const auto named = model->named_parameters();
@@ -623,6 +640,8 @@ torch::optim::Adam make_optimizer(const Module& model, const Recipe& recipe) {
   std::vector<Tensor> stem, output_projection, hidden_projection;
   global.reserve(named.size());
   for (const auto& parameter : named) {
+    if (recipe.freeze_recognition_backbone && !parameter.value().requires_grad())
+      continue;
     const auto& key = parameter.key();
     if (recipe.ctc_l2 != 0 && (key == "ctc2.weight" || key == "ctc2.bias"))
       output_projection.push_back(parameter.value());
@@ -1036,6 +1055,8 @@ Json train(const fs::path& path, const Json& specification,
     throw j::InvalidArgument(
         "OCR --init-weights requires a paddle_3_7 recognition recipe without --resume");
   }
+  if (recipe.freeze_recognition_backbone && initial_weights.empty() && resume.empty())
+    throw j::InvalidArgument("OCR rec_freeze_backbone requires --init-weights or --resume");
   const auto data = load_dataset(recipe, output);
   require_distinct_output(checkpoint, path);
   require_distinct_output(checkpoint, recipe.manifest);
@@ -1083,6 +1104,8 @@ Json train(const fs::path& path, const Json& specification,
   }
   model->to(recipe.device);
   model->train();
+  if (recipe.freeze_recognition_backbone)
+    freeze_small_recognition_backbone(model);
   auto optimizer = make_optimizer(model, recipe);
   std::optional<PaddleDetectionEma> ema;
   std::uint64_t start = 0;
