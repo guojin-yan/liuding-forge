@@ -10,7 +10,7 @@ liuding-forge-vision ocr --source page.png --det-weights det/inference.pdiparams
 
 结果按读序返回 `lines`。每行含原图像素坐标 `quad`、`detection_score`、UTF-8 `text` 和 `recognition_score`。检测采用 DB，按四边形透视裁切，窄高文本行旋转后送入 CTC 识别器。模型输入为单张原始方向图像。C++ 入口 `PpOcrV6TinyPipeline::recognize` 接收 CPU RGB `uint8[H,W,3]`，可设置 `OcrOptions`。tiny 检测器和识别器均可独立选择固定部署权重或相应本地 checkpoint，使用 `--det-checkpoint` 或 `--rec-checkpoint` 替换对应权重参数。`--rec-weights` 也可直接使用下述固定识别训练权重。
 
-`ocr` 和 `ocr-eval` 可用 `--det-model ppocrv6_small_det --det-weights small_det/inference.pdiparams` 选择 small 部署检测器，搭配 tiny 识别权重或识别 checkpoint 及其字典。small 使用官方 DB 框阈值 `0.45`，输出带有 `"det_model":"ppocrv6_small_det"`。`--det-checkpoint` 适用于 tiny。C++ 可将 `PpOcrV6SmallDet` 传入 `PpOcrV6TinyPipeline`，并在 `OcrOptions` 中指定 `box_threshold = 0.45`。
+`ocr` 和 `ocr-eval` 可用 `--det-model ppocrv6_small_det --det-weights small_det/inference.pdiparams` 选择 small 部署检测器，搭配 tiny 识别权重或识别 checkpoint 及其字典。small 使用官方 DB 框阈值 `0.45`，输出带有 `"det_model":"ppocrv6_small_det"`。加载 small 训练检查点时，用 `--det-checkpoint` 代替 `--det-weights` 并保留 `--det-model ppocrv6_small_det`。C++ 可将 `PpOcrV6SmallDet` 或评估模式的 `PpOcrV6SmallDetTraining` 传入 `PpOcrV6TinyPipeline`，并在 `OcrOptions` 中指定 `box_threshold = 0.45`。
 
 `ocr` 和 `ocr-eval` 支持 `--granularity word`，C++ 对应 `OcrOptions::granularity = OcrOutputGranularity::word`。默认 `line` 维持行级输出。词级模式使用同一次 CTC 前向中置信度至少 0.5 的内嵌 ASCII 空格切分横向裁片，并把估计的词框投回原图。单个区域最多拆为 16 个词。没有可靠边界、旋转过或几何无效的区域继续按整行返回。成功拆出的词继承原框的检测分数，识别分数按各词保留的 CTC 步计算。CLI 词级结果额外包含 `"granularity":"word"`，其 `lines` 数组仍使用原字段。
 
@@ -77,7 +77,15 @@ liuding-forge-vision ocr-eval --manifest pages.json --det-weights det/inference.
 
 ## 训练、续训与评估
 
-识别使用 `PpOcrV6TinyRecTraining` 的 CTC 和 NRTR 两项监督。检测使用 `PpOcrV6TinyDetTraining` 的 DB 主头与三个辅助头。命令行支持从随机初态训练 FP32 Adam，使用固定尺寸和按 seed/epoch 洗牌。官方数据增强和完整训练配方仍需单独验证。
+识别使用 `PpOcrV6TinyRecTraining` 的 CTC 和 NRTR 两项监督。检测使用 `PpOcrV6TinyDetTraining` 或 `PpOcrV6SmallDetTraining` 的 DB 主头与三个辅助头，两者共用 `ppocrv6_det_loss`。命令行支持从随机初态训练 FP32 Adam，使用固定尺寸和按 seed/epoch 洗牌。官方数据增强和完整训练配方仍需单独验证。
+
+small 检测训练在 `"task":"det"` 的配方中指定 `"det_model":"ppocrv6_small_det"`。small 配方可使用 PaddleOCR v3.7.0 的 Adam 耦合 L2 系数 `1e-5` 和 EMA 衰减上限 `0.9997`。`ocr-train --resume` 要求配方、模型和训练图像身份一致。独立检测评估使用相同模型标识，可加载 small 检查点或固定部署权重，small DB 框阈值为 `0.45`。从随机初态训练 small 时使用 `ocr-train`，续训使用原生检查点。 [官方 small 训练配方](https://github.com/PaddlePaddle/PaddleOCR/blob/b03f46425e8ff4442b268ce449e3eef758146cd4/configs/det/PP-OCRv6/PP-OCRv6_small_det.yml)
+
+```powershell
+liuding-forge-vision ocr-train --recipe small-train.json --checkpoint pause.checkpoint --steps 500
+liuding-forge-vision ocr-train --recipe small-train.json --resume pause.checkpoint --checkpoint last.checkpoint --steps 250
+liuding-forge-vision ocr-val --recipe small-test.json --checkpoint last.checkpoint --output metrics.json
+```
 
 检测训练配方可设 `"paddle_ema_decay": 0.9998`，启用 PaddleOCR v3.7.0 的阈值式 EMA。衰减上限取 `[0,1)`，从零开始累积参数和浮点缓冲区，每次 Adam 更新后使用 `min(上限, (1+step)/(10+step))`，其中 `step` 为该次更新前的已完成步数。检查点保存原模型和未校正的 EMA。续训同时恢复两者，要求配方继续使用相同选项。`ocr-val --checkpoint`、`ocr --det-checkpoint` 和 `ocr-eval --det-checkpoint` 加载经过偏差校正的 EMA 浮点权重，整数 BatchNorm 计数使用原模型的保存值。省略该字段时沿用当前模型权重及旧检查点格式。识别配方不接受该字段。
 
@@ -95,7 +103,7 @@ Windows/W7900 上用 256 张 COCO-Text 派生页进行 FP32 随机初始化训�
 
 检测和识别默认使用固定 `learning_rate`。设定 `"lr_schedule":"paddle_cosine"` 可启用 PaddleOCR v3.7.0 的线性预热与余弦调度。可选 `warmup_epochs` 为不超过 `epochs` 的非负整数，默认 0。使用预热时首步学习率为 0，随后线性增长，预热后的第一步使用基础学习率。余弦周期按完整计划更新数计算，每轮包含最后一个不足批大小的批次。续训按保存的下一次更新编号计算学习率，启用的调度及预热设置参与恢复身份。调度训练报告含 `last_learning_rate`。 [PaddleOCR 固定调度源码](https://github.com/PaddlePaddle/PaddleOCR/blob/b03f46425e8ff4442b268ce449e3eef758146cd4/ppocr/optimizer/learning_rate.py)
 
-可从 [检测配方](../../../recipes/vision/suite/ppocrv6-tiny-det.json) 或 [识别配方](../../../recipes/vision/suite/ppocrv6-tiny-rec.json) 开始。`manifest` 与 `dictionary` 相对配方解析。
+可从 [tiny 检测配方](../../../recipes/vision/suite/ppocrv6-tiny-det.json)、[small 检测配方](../../../recipes/vision/suite/ppocrv6-small-det.json) 或 [tiny 识别配方](../../../recipes/vision/suite/ppocrv6-tiny-rec.json) 开始。`manifest` 与 `dictionary` 相对配方解析。
 
 ```json
 {"schema_version":1,"task":"rec","nrtr_mode":"paddle_3_7","manifest":"lines.json","dictionary":"ppocrv6_tiny_dict.txt","device":"cpu","height":48,"width":320,"batch":2,"epochs":10,"seed":42,"learning_rate":0.001}

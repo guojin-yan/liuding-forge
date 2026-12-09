@@ -133,6 +133,7 @@ o::PpOcrV6TinyNrtrMode parse_nrtr_mode(const Json& json) {
 
 struct Recipe {
   bool recognition;
+  bool small_detector;
   fs::path manifest;
   fs::path dictionary_path;
   std::string dictionary;
@@ -162,6 +163,7 @@ struct Recipe {
                 {"learning_rate", learning_rate},
                 {"dictionary_sha256",
                  recognition ? j::sha256_hex(bytes(dictionary)) : ""}};
+    if (small_detector) result["det_model"] = o::ppocrv6_small_det_name;
     if (nrtr_mode == o::PpOcrV6TinyNrtrMode::paddle) result["nrtr_mode"] = "paddle";
     if (nrtr_mode == o::PpOcrV6TinyNrtrMode::paddle_3_7) result["nrtr_mode"] = "paddle_3_7";
     if (l2 != 0) result["l2"] = l2;
@@ -188,11 +190,23 @@ std::optional<double> parse_paddle_ema_decay(const Json& json) {
   throw j::InvalidArgument("OCR paddle_ema_decay must be a number in [0,1)");
 }
 
+bool parse_small_detector(const Json& json) {
+  const auto model = json.find("det_model");
+  if (model == json.end()) return false;
+  if (json.at("task") != "det")
+    throw j::InvalidArgument("OCR det_model requires a detection recipe");
+  if (const auto* name = model->get_ptr<const Json::string_t*>()) {
+    if (*name == o::ppocrv6_small_det_name) return true;
+    if (*name == "ppocrv6_tiny_det") return false;
+  }
+  throw j::InvalidArgument("Unknown OCR detector model");
+}
+
 Recipe parse_recipe(const fs::path& path, const Json& json) {
   fields(json, {"schema_version", "task", "manifest", "dictionary", "device",
                 "height", "width", "batch", "epochs", "seed", "learning_rate",
                 "l2", "ctc_l2", "ctc_hidden_l2", "nrtr_mode", "lr_schedule",
-                "warmup_epochs", "paddle_ema_decay"});
+                "warmup_epochs", "paddle_ema_decay", "det_model"});
   const auto task = json.at("task").get<std::string>();
   if (json.at("schema_version") != 1 || (task != "rec" && task != "det"))
     throw j::InvalidArgument("Unsupported OCR recipe version or task");
@@ -235,6 +249,7 @@ Recipe parse_recipe(const fs::path& path, const Json& json) {
   const auto dictionary_path =
       rec ? resolve(base, json.at("dictionary")) : fs::path{};
   Recipe recipe{rec,
+                parse_small_detector(json),
                 resolve(base, json.at("manifest")),
                 dictionary_path,
                 rec ? read(dictionary_path, kMetadataBytes) : std::string{},
@@ -664,18 +679,30 @@ struct Checkpoint {
   }
 };
 
-o::OcrDetector load_detector(const fs::path& weights,
-                             const fs::path& checkpoint, const Device& device) {
+using Detector = std::variant<o::PpOcrV6TinyDet, o::PpOcrV6TinyDetTraining,
+                              o::PpOcrV6SmallDet, o::PpOcrV6SmallDetTraining>;
+
+Detector load_detector(const fs::path& weights, const fs::path& checkpoint,
+                       const Device& device, bool small_detector) {
   if (!weights.empty()) {
-    o::PpOcrV6TinyDet model(bytes(read(weights, kImageBytes)));
-    model->to(device);
-    return model;
+    const auto asset = read(weights, kImageBytes);
+    Detector detector = small_detector ? Detector(o::PpOcrV6SmallDet(bytes(asset)))
+                                       : Detector(o::PpOcrV6TinyDet(bytes(asset)));
+    std::visit([&](auto& model) { model->to(device); }, detector);
+    return detector;
   }
-  o::PpOcrV6TinyDetTraining model;
-  model->to(device);
-  Checkpoint(checkpoint).load(model.ptr(), "det", device);
-  model->eval();
-  return model;
+  Checkpoint saved(checkpoint);
+  const auto& identity = saved.metadata.at("recipe");
+  if (identity.at("task") != "det" || parse_small_detector(identity) != small_detector)
+    throw j::CompatibilityError("OCR detector checkpoint model mismatch");
+  const auto restore = [&](auto model) -> Detector {
+    model->to(device);
+    saved.load(model.ptr(), "det", device);
+    model->eval();
+    return model;
+  };
+  return small_detector ? restore(o::PpOcrV6SmallDetTraining())
+                        : restore(o::PpOcrV6TinyDetTraining());
 }
 
 o::OcrRecognizer load_recognizer(const fs::path& weights,
@@ -714,19 +741,21 @@ o::PpOcrV6TinyPipeline load_pipeline(
   if (split_words) options.granularity = o::OcrOutputGranularity::word;
   if (paddle_short_side)
     options.detection_resize = o::OcrDetectionResize::paddle_short_side;
-  if (small_detector) {
-    o::PpOcrV6SmallDet detector(bytes(read(detector_weights, kImageBytes)));
-    auto recognizer = load_recognizer(recognizer_weights, recognizer_checkpoint, device);
-    const auto chars = read(dictionary, kMetadataBytes);
-    options.box_threshold = 0.45;
-    return o::PpOcrV6TinyPipeline(std::move(detector), std::move(recognizer),
-                                  bytes(chars), device, options);
-  }
-  auto detector = load_detector(detector_weights, detector_checkpoint, device);
+  if (small_detector) options.box_threshold = 0.45;
+  auto detector = load_detector(detector_weights, detector_checkpoint, device, small_detector);
   auto recognizer = load_recognizer(recognizer_weights, recognizer_checkpoint, device);
   const auto chars = read(dictionary, kMetadataBytes);
-  return o::PpOcrV6TinyPipeline(std::move(detector), std::move(recognizer),
-                                bytes(chars), device, options);
+  return std::visit([&](auto& network) {
+    using Network = std::decay_t<decltype(network)>;
+    if constexpr (std::is_same_v<Network, o::PpOcrV6TinyDet> ||
+                  std::is_same_v<Network, o::PpOcrV6TinyDetTraining>) {
+      return o::PpOcrV6TinyPipeline(o::OcrDetector(std::move(network)), std::move(recognizer),
+                                    bytes(chars), device, options);
+    } else {
+      return o::PpOcrV6TinyPipeline(std::move(network), std::move(recognizer),
+                                    bytes(chars), device, options);
+    }
+  }, detector);
 }
 
 o::DetectionTargets detection_batch(
@@ -918,7 +947,7 @@ Json train(const fs::path& path, const Json& specification,
   const bool gpu = recipe.device.is_cuda();
   j::core::manual_seed(recipe.seed, gpu);
   o::PpOcrV6TinyRecTraining rec{nullptr};
-  o::PpOcrV6TinyDetTraining det{nullptr};
+  std::variant<o::PpOcrV6TinyDetTraining, o::PpOcrV6SmallDetTraining> det{o::PpOcrV6TinyDetTraining{nullptr}};
   std::unique_ptr<o::PpOcrV6TinyDictionary> dictionary;
   Module model;
   if (recipe.recognition) {
@@ -929,8 +958,11 @@ Json train(const fs::path& path, const Json& specification,
         : o::PpOcrV6TinyRecTraining(bytes(read(initial_weights, 80U << 20)));
     model = rec.ptr();
   } else {
-    det = o::PpOcrV6TinyDetTraining();
-    model = det.ptr();
+    if (recipe.small_detector)
+      det = o::PpOcrV6SmallDetTraining();
+    else
+      det = o::PpOcrV6TinyDetTraining();
+    model = std::visit([](auto& detector) -> Module { return detector.ptr(); }, det);
   }
   model->to(recipe.device);
   model->train();
@@ -1002,9 +1034,8 @@ Json train(const fs::path& path, const Json& specification,
       loss =
           o::ppocrv6_tiny_rec_loss(rec->forward(batch, encoded), encoded).total;
     } else {
-      loss = o::ppocrv6_tiny_det_loss(det->forward(batch),
-                                      detection_batch(targets, recipe.device))
-                 .total;
+      const auto predictions = std::visit([&](auto& detector) { return detector->forward(batch); }, det);
+      loss = o::ppocrv6_det_loss(predictions, detection_batch(targets, recipe.device)).total;
     }
     last_loss = loss.item<double>();
     if (!std::isfinite(last_loss))
@@ -1072,7 +1103,9 @@ Json validate(const fs::path& path, const Json& specification,
                        {"cer", ratio(errors, characters)},
                        {"exact_match", ratio(exact, data.entries.size())}});
   } else {
-    auto model = load_detector(weights, checkpoint, recipe.device);
+    auto model = load_detector(weights, checkpoint, recipe.device, recipe.small_detector);
+    o::OcrOptions options;
+    if (recipe.small_detector) options.box_threshold = 0.45;
     DetectionMetrics metrics;
     for (const auto& sample : data.entries) {
       const auto pixels = image(sample);
@@ -1081,20 +1114,20 @@ Json validate(const fs::path& path, const Json& specification,
       const auto batch = input.unsqueeze(0).to(recipe.device);
       const auto shrink = std::visit(
           [&](auto& network) {
-            if constexpr (std::is_same_v<std::decay_t<decltype(network)>,
-                                         o::PpOcrV6TinyDet>)
-              return network->forward(batch);
-            else
+            if constexpr (requires { network->detect(batch); })
               return network->detect(batch);
+            else
+              return network->forward(batch);
           },
           model);
       metrics.observe(
           sample.boxes,
           o::decode_ocr_regions(shrink, static_cast<int>(pixels.size(0)),
-                                static_cast<int>(pixels.size(1))));
+                                static_cast<int>(pixels.size(1)), options));
     }
     result.update(metrics.scores(metrics.matched));
     result["task"] = "det";
+    if (recipe.small_detector) result["det_model"] = o::ppocrv6_small_det_name;
   }
   return result;
 }

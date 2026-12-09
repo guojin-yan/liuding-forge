@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+- PP-OCRv6 small 检测器支持原生 DB 训练、Adam 与 EMA 检查点续训及检测评估。
+
 - OCR 整页推理和评估支持用固定 PP-OCRv6 small 部署检测权重搭配 tiny 识别器。
 
 - PP-OCRv6 tiny 在 CPU 整页推理中直接计算检测器首层池化值，省去大画布的临时索引。

@@ -486,6 +486,12 @@ PpOcrV6TinyPipeline::PpOcrV6TinyPipeline(
                           std::move(recognizer), dictionary) {}
 
 PpOcrV6TinyPipeline::PpOcrV6TinyPipeline(
+    PpOcrV6SmallDetTraining detector, OcrRecognizer recognizer,
+    std::span<const std::byte> dictionary, const Device& device, const OcrOptions& options)
+    : PpOcrV6TinyPipeline(device, options, DetectorModel(std::move(detector)),
+                          std::move(recognizer), dictionary) {}
+
+PpOcrV6TinyPipeline::PpOcrV6TinyPipeline(
     const Device& device, const OcrOptions& options, DetectorModel detector,
     OcrRecognizer recognizer, std::span<const std::byte> dictionary)
     : options_(verify_options(options)), device_(device), detector_(std::move(detector)),
@@ -514,7 +520,7 @@ std::vector<OcrLine> PpOcrV6TinyPipeline::recognize(const Tensor& rgb_image) {
     const auto input = prepare_detection(
         detection_image, detection_canvas(detection_image, options_)).unsqueeze(0).to(device_);
     const auto shrink = std::visit([&](auto& model) {
-      if constexpr (std::is_same_v<std::decay_t<decltype(model)>, PpOcrV6TinyDetTraining>) {
+      if constexpr (requires { model->detect(input); }) {
         return model->detect(input).narrow(1, 0, 1);
       } else {
         if (input.device().is_cpu()) {

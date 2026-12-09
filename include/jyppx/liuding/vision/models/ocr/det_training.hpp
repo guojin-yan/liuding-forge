@@ -44,9 +44,25 @@ class PpOcrV6TinyDetTrainingImpl final : public torch::nn::Module {
 };
 TORCH_MODULE(PpOcrV6TinyDetTraining);
 
+/** @brief PP-OCRv6 small DB training graph with auxiliary heads. */
+class PpOcrV6SmallDetTrainingImpl final : public torch::nn::Module {
+ public:
+  PpOcrV6SmallDetTrainingImpl();
+  ~PpOcrV6SmallDetTrainingImpl() override;
+  DetectionTrainingOutput forward(const Tensor& images);
+  Tensor detect(const Tensor& images);
+
+ private:
+  struct Impl;
+  std::unique_ptr<Impl> impl_;
+};
+TORCH_MODULE(PpOcrV6SmallDetTraining);
+
 /** @brief DB objective with DiceFocal, masked L1 and all auxiliary terms.
  * Target tensors are FP32 [B,H,W], on the same device as the maps.
  */
+DetectionLoss ppocrv6_det_loss(const DetectionTrainingOutput& output,
+                               const DetectionTargets& targets);
 DetectionLoss ppocrv6_tiny_det_loss(const DetectionTrainingOutput& output,
                                      const DetectionTargets& targets);
 

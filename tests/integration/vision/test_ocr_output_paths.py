@@ -71,15 +71,13 @@ def main():
                            "--det-weights", "init.pdparams", "--rec-weights", "init.pdparams",
                            "--det-model", "unregistered", "--output", "det-model.json")
             assert response.returncode != 0 and "Unknown OCR detector model" in response.stdout
-            response = run(command, source, "0.png", "--dictionary", "dict.txt",
-                           "--det-checkpoint", "init.pdparams", "--rec-weights", "init.pdparams",
-                           "--det-model", "ppocrv6_small_det", "--output", "det-model.json")
-            assert response.returncode != 0 and "small detector requires deployment weights" in response.stdout
             assert not (root / "det-model.json").exists()
         training = ["ocr-train", "--checkpoint", "rejected.checkpoint", "--steps", "1"]
         validation = ["ocr-val", "--checkpoint", "valid.checkpoint"]
 
         for recipe, field, value, message in (
+            ("det.json", "det_model", "unknown", "Unknown OCR detector model"),
+            ("rec.json", "det_model", "ppocrv6_small_det", "OCR det_model requires a detection recipe"),
             ("det.json", "ctc_l2", 0, "Detection recipe takes no ctc_l2"),
             ("det.json", "ctc_hidden_l2", 0, "Detection recipe takes no ctc_hidden_l2"),
             *(("rec.json", field, value, f"OCR {field} must be a finite nonnegative number")
@@ -176,7 +174,22 @@ def main():
                            "--output", f"{label}-val.json")
             assert response.returncode == 0, response.stdout
         assert (root / "ema-continuous-val.json").read_bytes() == (root / "ema-resumed-val.json").read_bytes()
-        for recipe, checkpoint in (("ema.json", "warmup"), ("scheduled.json", "ema-warmup")):
+        small = dict(scheduled, det_model="ppocrv6_small_det", l2=1e-5, paddle_ema_decay=.9997)
+        write("small.json", small)
+        scheduled_run("small-warmup", 1, recipe="small.json")
+        small_full = scheduled_run("small-full", 3, recipe="small.json")
+        small_resumed = scheduled_run("small-resumed", 2, resume="small-warmup", recipe="small.json")
+        assert small_full["recipe"]["det_model"] == "ppocrv6_small_det"
+        assert small_full == dict(small_resumed, updates=3), (small_full, small_resumed)
+        for label in ("small-full", "small-resumed"):
+            response = run("ocr-val", "--recipe", "small.json", "--checkpoint", f"{label}.checkpoint",
+                           "--output", f"{label}-val.json")
+            assert response.returncode == 0, response.stdout
+        assert (root / "small-full-val.json").read_bytes() == (root / "small-resumed-val.json").read_bytes()
+        response = run("ocr-val", "--recipe", "small.json", "--checkpoint", "ema-continuous.checkpoint")
+        assert response.returncode != 0 and "OCR detector checkpoint model mismatch" in response.stdout
+        for recipe, checkpoint in (("ema.json", "warmup"), ("scheduled.json", "ema-warmup"),
+                                   ("small.json", "ema-warmup"), ("ema.json", "small-warmup")):
             result = run(*training, "--recipe", recipe, "--resume", f"{checkpoint}.checkpoint")
             assert result.returncode != 0 and "OCR resume requires the same recipe" in result.stdout
             assert not (root / "rejected.checkpoint").exists()

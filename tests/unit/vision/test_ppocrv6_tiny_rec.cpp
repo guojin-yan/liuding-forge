@@ -229,10 +229,12 @@ TEST(PpOcrTiny, RecognitionPreprocessing) {
   EXPECT_EQ(actual.slice(2, 1).count_nonzero().item<std::int64_t>(), 0);
 }
 
-TEST(PpOcrTiny, DetectionTraining) {
+template <class Detector>
+void verify_detection_training(std::size_t expected_parameters) {
   at::set_num_threads(1);
   torch::manual_seed(72);
-  PpOcrV6TinyDetTraining detector;
+  Detector detector;
+  ASSERT_EQ(detector->named_parameters().size(), expected_parameters);
   const auto images = torch::rand({2, 3, 64, 96}, torch::kFloat32);
   const std::array<TextAnnotation, 2> boxes{{
       {{{{12.F, 10.F}, {60.F, 9.F}, {61.F, 28.F}, {13.F, 29.F}}}, false},
@@ -255,7 +257,7 @@ TEST(PpOcrTiny, DetectionTraining) {
                                  duplicate(maps.threshold), duplicate(maps.threshold_mask)};
   auto optimizer = torch::optim::SGD(detector->parameters(), 1e-3);
   const auto output = detector->forward(images);
-  auto loss = ppocrv6_tiny_det_loss(output, targets);
+  const DetectionLoss loss = ppocrv6_det_loss(output, targets);
   EXPECT_TRUE(loss.total.isfinite().item<bool>());
   EXPECT_GT(loss.main.item<float>(), 0);
   for (const auto& aux : loss.auxiliary) EXPECT_GT(aux.item<float>(), 0);
@@ -263,10 +265,10 @@ TEST(PpOcrTiny, DetectionTraining) {
   std::map<std::string, std::pair<Tensor, Tensor>> before;
   for (const auto& param : detector->named_parameters()) {
     const auto name = param.key().substr(0, param.key().find('.'));
-    if (!name.starts_with("aux") && name != "main") continue;
-    const auto gradient = param.value().grad();
+    const Tensor gradient = param.value().grad();
     ASSERT_TRUE(gradient.defined()) << param.key();
     EXPECT_TRUE(gradient.isfinite().all().item<bool>()) << param.key();
+    if (!name.starts_with("aux") && name != "main") continue;
     if (gradient.abs().sum().item<float>() > 0 && !before.contains(name))
       before.emplace(name, std::make_pair(param.value(), param.value().detach().clone()));
   }
@@ -279,6 +281,14 @@ TEST(PpOcrTiny, DetectionTraining) {
   detector->eval();
   torch::NoGradGuard guard;
   EXPECT_EQ(detector->detect(images).sizes(), (std::vector<std::int64_t>{2, 1, 64, 96}));
+}
+
+TEST(PpOcrTiny, DetectionTraining) {
+  verify_detection_training<PpOcrV6TinyDetTraining>(330);
+}
+
+TEST(PpOcrSmall, DetectionTraining) {
+  verify_detection_training<PpOcrV6SmallDetTraining>(342);
 }
 #endif
 

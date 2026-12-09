@@ -31,36 +31,39 @@ struct PyramidProjection : torch::nn::Module {
 };
 
 struct PyramidBlock : torch::nn::Module {
-  explicit PyramidBlock(std::int64_t channels) {
+  PyramidBlock(std::int64_t channels, std::int64_t width, bool small_capacity) {
     lateral = register_module("lateral", std::make_shared<PyramidProjection>(
-        ConvOptions(channels, 64, 1), 64));
-    origin = branch("origin", 5, 1);
-    local = branch("local", 3, 1);
-    dilated = branch("dilated", 3, 2);
+        ConvOptions(channels, width, 1), width));
+    origin = branch("origin", width, small_capacity ? 7 : 5, 1);
+    local = branch("local", width, small_capacity ? 5 : 3, 1);
+    dilated = branch("dilated", width, 3, 2);
+    if (small_capacity) wide = branch("dilated_wide", width, 3, 3);
     output = register_module("output", std::make_shared<PyramidProjection>(
-        ConvOptions(64, 16, 1), 16));
+        ConvOptions(width, width / 4, 1), width / 4));
   }
 
-  std::shared_ptr<ConvNorm> branch(const char* name, int kernel, int dilation) {
+  std::shared_ptr<ConvNorm> branch(const char* name, std::int64_t width, int kernel, int dilation) {
     return register_module(name, std::make_shared<ConvNorm>(
-        ConvOptions(64, 64, kernel).groups(64).dilation(dilation)
+        ConvOptions(width, width, kernel).groups(width).dilation(dilation)
             .padding(dilation * (kernel - 1) / 2)));
   }
 
   Tensor forward(const Tensor& input) {
-    return output->forward(origin->forward(input) + local->forward(input) +
-                           dilated->forward(input));
+    auto features = origin->forward(input) + local->forward(input) + dilated->forward(input);
+    if (wide) features = features + wide->forward(input);
+    return output->forward(features);
   }
   std::shared_ptr<PyramidProjection> lateral, output;
-  std::shared_ptr<ConvNorm> origin, local, dilated;
+  std::shared_ptr<ConvNorm> origin, local, dilated, wide;
 };
 
 struct DbMap : torch::nn::Module {
-  DbMap() {
-    first = register_module("first", std::make_shared<ConvNorm>(ConvOptions(64, 16, 3).padding(1)));
-    up1 = register_module("up1", torch::nn::ConvTranspose2d(TransposeOptions(16, 16, 2).stride(2)));
-    norm = register_module("norm", torch::nn::BatchNorm2d(16));
-    up2 = register_module("up2", torch::nn::ConvTranspose2d(TransposeOptions(16, 1, 2).stride(2)));
+  explicit DbMap(std::int64_t channels) {
+    const auto inner = channels / 4;
+    first = register_module("first", std::make_shared<ConvNorm>(ConvOptions(channels, inner, 3).padding(1)));
+    up1 = register_module("up1", torch::nn::ConvTranspose2d(TransposeOptions(inner, inner, 2).stride(2)));
+    norm = register_module("norm", torch::nn::BatchNorm2d(inner));
+    up2 = register_module("up2", torch::nn::ConvTranspose2d(TransposeOptions(inner, 1, 2).stride(2)));
     torch::NoGradGuard guard;
     first->norm->bias.fill_(1e-4);
     norm->bias.fill_(1e-4);
@@ -78,9 +81,9 @@ struct DbMap : torch::nn::Module {
 };
 
 struct DbHead : torch::nn::Module {
-  DbHead()
-      : shrink(register_module("shrink", std::make_shared<DbMap>())),
-        threshold(register_module("threshold", std::make_shared<DbMap>())) {}
+  explicit DbHead(std::int64_t channels)
+      : shrink(register_module("shrink", std::make_shared<DbMap>(channels))),
+        threshold(register_module("threshold", std::make_shared<DbMap>(channels))) {}
   Tensor forward(const Tensor& input) {
     const auto s = shrink->forward(input);
     if (!is_training()) return s;
@@ -136,35 +139,39 @@ Tensor map_loss(const Tensor& maps, const DetectionTargets& targets) {
          10 * threshold + dice_focal(maps.select(1, 2), targets.shrink, targets.shrink_mask);
 }
 
-}  // namespace
-
-struct PpOcrV6TinyDetTrainingImpl::Impl {
-  explicit Impl(PpOcrV6TinyDetTrainingImpl& module) {
+struct TrainingDetector {
+  TrainingDetector(torch::nn::Module& module, bool small_capacity) {
+    const std::int64_t stem_width = small_capacity ? 24 : 16;
+    const std::int64_t pyramid_width = small_capacity ? 96 : 64;
+    const std::array<std::int64_t, 4> stage_widths = small_capacity
+        ? std::array<std::int64_t, 4>{48, 96, 192, 384}
+        : std::array<std::int64_t, 4>{32, 48, 64, 160};
     const auto stem = [&module](const char* name, ConvOptions options) {
       return module.register_module(name, std::make_shared<ConvNorm>(options));
     };
-    first = stem("stem_first", ConvOptions(3, 16, 3).stride(2).padding(1));
-    reduce = stem("stem_reduce", ConvOptions(16, 8, 2));
-    expand = stem("stem_expand", ConvOptions(8, 16, 2));
-    mix = stem("stem_mix", ConvOptions(32, 16, 3).stride(2).padding(1));
-    output = stem("stem_output", ConvOptions(16, 32, 1));
-    constexpr std::array<std::array<std::int64_t, 4>, 13> spec{{
-        {32,32,1,1},{32,32,1,0},{32,48,2,0},{48,48,1,1},{48,48,1,0},
-        {48,64,2,0},{64,64,1,1},{64,64,1,0},{64,64,1,1},{64,64,1,0},
-        {64,160,2,0},{160,160,1,1},{160,160,1,0}}};
-    for (std::size_t i = 0; i < spec.size(); ++i) {
-      const auto& row = spec[i];
+    first = stem("stem_first", ConvOptions(3, stem_width, 3).stride(2).padding(1));
+    reduce = stem("stem_reduce", ConvOptions(stem_width, stem_width / 2, 2));
+    expand = stem("stem_expand", ConvOptions(stem_width / 2, stem_width, 2));
+    mix = stem("stem_mix", ConvOptions(2 * stem_width, stem_width, 3).stride(2).padding(1));
+    output = stem("stem_output", ConvOptions(stem_width, stage_widths.front(), 1));
+    constexpr std::array<std::size_t, 13> stages{0, 0, 1, 1, 1, 2, 2, 2, 2, 2, 3, 3, 3};
+    constexpr std::array<bool, 13> use_se{true, false, false, true, false, false,
+                                          true, false, true, false, false, true, false};
+    auto input_width = stage_widths.front();
+    for (std::size_t i = 0; i < backbone.size(); ++i) {
+      const auto width = stage_widths[stages[i]];
+      const int stride = input_width == width ? 1 : 2;
       backbone[i] = module.register_module("block" + std::to_string(i),
-          std::make_shared<BackboneBlock>(row[0], row[1], row[2], row[3] != 0, row[2]));
+          std::make_shared<BackboneBlock>(input_width, width, stride, use_se[i], stride));
+      input_width = width;
     }
-    constexpr std::array<int, 4> channels{32, 48, 64, 160};
     for (std::size_t i = 0; i < levels.size(); ++i) {
       levels[i] = module.register_module("pyramid" + std::to_string(i),
-                                         std::make_shared<PyramidBlock>(channels[i]));
+                                         std::make_shared<PyramidBlock>(stage_widths[i], pyramid_width, small_capacity));
     }
-    main = module.register_module("main", std::make_shared<DbHead>());
+    main = module.register_module("main", std::make_shared<DbHead>(pyramid_width));
     for (std::size_t i = 0; i < aux.size(); ++i) {
-      aux[i] = module.register_module("aux_p" + std::to_string(4 - i), std::make_shared<DbHead>());
+      aux[i] = module.register_module("aux_p" + std::to_string(4 - i), std::make_shared<DbHead>(pyramid_width));
     }
   }
 
@@ -211,30 +218,60 @@ struct PpOcrV6TinyDetTrainingImpl::Impl {
   std::array<std::shared_ptr<DbHead>, 3> aux;
 };
 
-PpOcrV6TinyDetTrainingImpl::PpOcrV6TinyDetTrainingImpl() : impl_(std::make_unique<Impl>(*this)) {}
-PpOcrV6TinyDetTrainingImpl::~PpOcrV6TinyDetTrainingImpl() = default;
-
-DetectionTrainingOutput PpOcrV6TinyDetTrainingImpl::forward(const Tensor& images) {
-  if (!is_training()) throw InvalidArgument("DB training requires train mode");
+DetectionTrainingOutput train_detector(TrainingDetector& detector, const Tensor& images,
+                                        bool training) {
+  if (!training) throw InvalidArgument("DB training requires train mode");
   verify_input(images);
   if (images.size(0) * (images.size(2) / 32) * (images.size(3) / 32) < 2) {
     throw InvalidArgument("DB training needs two values per channel at the coarsest feature");
   }
-  return impl_->run(images, true);
+  return detector.run(images, true);
 }
 
-Tensor PpOcrV6TinyDetTrainingImpl::detect(const Tensor& images) {
-  if (is_training()) throw InvalidArgument("DB prediction requires eval mode");
+Tensor evaluate_detector(TrainingDetector& detector, const Tensor& images, bool training) {
+  if (training) throw InvalidArgument("DB prediction requires eval mode");
   verify_input(images);
-  return impl_->run(images, false).maps;
+  return detector.run(images, false).maps;
 }
 
-DetectionLoss ppocrv6_tiny_det_loss(const DetectionTrainingOutput& output,
+}  // namespace
+
+struct PpOcrV6TinyDetTrainingImpl::Impl : TrainingDetector {
+  using TrainingDetector::TrainingDetector;
+};
+struct PpOcrV6SmallDetTrainingImpl::Impl : TrainingDetector {
+  using TrainingDetector::TrainingDetector;
+};
+
+PpOcrV6TinyDetTrainingImpl::PpOcrV6TinyDetTrainingImpl() : impl_(std::make_unique<Impl>(*this, false)) {}
+PpOcrV6TinyDetTrainingImpl::~PpOcrV6TinyDetTrainingImpl() = default;
+DetectionTrainingOutput PpOcrV6TinyDetTrainingImpl::forward(const Tensor& images) {
+  return train_detector(*impl_, images, is_training());
+}
+Tensor PpOcrV6TinyDetTrainingImpl::detect(const Tensor& images) {
+  return evaluate_detector(*impl_, images, is_training());
+}
+
+PpOcrV6SmallDetTrainingImpl::PpOcrV6SmallDetTrainingImpl() : impl_(std::make_unique<Impl>(*this, true)) {}
+PpOcrV6SmallDetTrainingImpl::~PpOcrV6SmallDetTrainingImpl() = default;
+DetectionTrainingOutput PpOcrV6SmallDetTrainingImpl::forward(const Tensor& images) {
+  return train_detector(*impl_, images, is_training());
+}
+Tensor PpOcrV6SmallDetTrainingImpl::detect(const Tensor& images) {
+  return evaluate_detector(*impl_, images, is_training());
+}
+
+DetectionLoss ppocrv6_det_loss(const DetectionTrainingOutput& output,
                                      const DetectionTargets& targets) {
   const auto main = map_loss(output.maps, targets);
   std::array<Tensor, 3> terms;
   for (std::size_t i = 0; i < terms.size(); ++i) terms[i] = map_loss(output.auxiliary[i], targets);
   return {main + 0.2 * terms[0] + 0.3 * terms[1] + 0.4 * terms[2], main, terms};
+}
+
+DetectionLoss ppocrv6_tiny_det_loss(const DetectionTrainingOutput& output,
+                                    const DetectionTargets& targets) {
+  return ppocrv6_det_loss(output, targets);
 }
 
 }  // namespace jyppx::liuding::models::ocr

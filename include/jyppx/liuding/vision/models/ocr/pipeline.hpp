@@ -98,12 +98,16 @@ class PpOcrV6TinyPipeline final {
   PpOcrV6TinyPipeline(PpOcrV6SmallDet detector, OcrRecognizer recognizer,
                      std::span<const std::byte> dictionary, const Device& device,
                      const OcrOptions& options);
+  PpOcrV6TinyPipeline(PpOcrV6SmallDetTraining detector, OcrRecognizer recognizer,
+                     std::span<const std::byte> dictionary, const Device& device,
+                     const OcrOptions& options);
 
   /** @brief Returns text in reading order, optionally split at recognized word boundaries. */
   std::vector<OcrLine> recognize(const Tensor& rgb_image);
 
  private:
-  using DetectorModel = std::variant<PpOcrV6TinyDet, PpOcrV6TinyDetTraining, PpOcrV6SmallDet>;
+  using DetectorModel = std::variant<PpOcrV6TinyDet, PpOcrV6TinyDetTraining,
+                                     PpOcrV6SmallDet, PpOcrV6SmallDetTraining>;
   PpOcrV6TinyPipeline(const Device& device, const OcrOptions& options,
                      DetectorModel detector, OcrRecognizer recognizer,
                      std::span<const std::byte> dictionary);

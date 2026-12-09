@@ -1106,6 +1106,8 @@ if(TARGET jyppx::liuding::models_ocr)
             COMMAND jyppx_test_ppocrv6_tiny_rec --gtest_filter=PpOcrTiny.RecognitionPreprocessing)
         add_test(NAME PpOcrTinyDetectionTraining
             COMMAND jyppx_test_ppocrv6_tiny_rec --gtest_filter=PpOcrTiny.DetectionTraining)
+        add_test(NAME PpOcrSmallDetectionTraining
+            COMMAND jyppx_test_ppocrv6_tiny_rec --gtest_filter=PpOcrSmall.DetectionTraining)
         if(TARGET jyppx_vision_cli AND Python3_Interpreter_FOUND)
             add_test(NAME PpOcrTinyCliOutputPaths
                 COMMAND "${Python3_EXECUTABLE}" -B

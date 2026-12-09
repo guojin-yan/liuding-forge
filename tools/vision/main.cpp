@@ -308,8 +308,6 @@ int Run(const std::vector<std::string>& argv) {
     if (det_model != "ppocrv6_tiny_det" && det_model != "ppocrv6_small_det")
       throw j::InvalidArgument("Unknown OCR detector model");
     const bool small_detector = det_model == "ppocrv6_small_det";
-    if (small_detector && !detector_checkpoint.empty())
-      throw j::InvalidArgument("PP-OCRv6 small detector requires deployment weights");
     if (detector_weights.empty() == detector_checkpoint.empty() ||
         recognizer_weights.empty() == recognizer_checkpoint.empty()) {
       throw j::InvalidArgument("Select exactly one weights file or checkpoint for each OCR network");
@@ -392,9 +390,9 @@ int Run(const std::vector<std::string>& argv) {
                       {"input_divisor", 1}, {"fixed_input_size", {0, 0}},
                       {"minimum_input_size", 1},
                       {"output_contract", "original_image_quadrilaterals_and_utf8_text"},
-                      {"commands", {"ocr", "ocr-eval"}},
+                      {"commands", {"ocr", "ocr-eval", "ocr-train", "ocr-val"}},
                       {"requires_external_proposals", false}, {"end_to_end", true},
-                      {"native_training", false}, {"pretrained_weights", true},
+                      {"native_training", true}, {"pretrained_weights", true},
                       {"reference_qualified", false}, {"quality_qualified", false}});
 #endif
     Emit(values.dump(2), output);
