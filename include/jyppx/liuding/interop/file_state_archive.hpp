@@ -13,9 +13,11 @@
 
 #include <jyppx/liuding/interop/checkpoint_manifest.hpp>
 
+#include <cstddef>
 #include <filesystem>
 #include <memory>
 #include <string_view>
+#include <vector>
 
 namespace jyppx::liuding::interop {
 
@@ -90,6 +92,14 @@ class FileStateArchive final {
    * @return Writer valid until commit or rollback.
    */
   StateWriter& writer_for(std::string_view participant_id);
+  /**
+   * @brief Stages a declared field by transferring the caller's byte buffer.
+   * @param participant_id Stable ID present in the active transaction.
+   * @param name Declared field name.
+   * @param bytes Payload moved into the archive after validating the limits.
+   */
+  void write_owned_blob(std::string_view participant_id, std::string_view name,
+                        std::vector<std::byte>&& bytes);
   /** @brief Validates and atomically publishes the staged complete archive. */
   void commit();
   /** @brief Discards the current capture transaction without throwing. */

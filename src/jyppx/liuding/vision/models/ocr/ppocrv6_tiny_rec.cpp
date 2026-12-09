@@ -7,6 +7,7 @@
 #include <jyppx/liuding/foundation/error.hpp>
 #include <jyppx/liuding/foundation/sha256.hpp>
 #include <jyppx/liuding/vision/models/ocr/ppocrv6_tiny_rec.hpp>
+#include <jyppx/liuding/vision/models/ocr/rec_training.hpp>
 
 #include <torch/nn/modules/conv.h>
 
@@ -214,55 +215,63 @@ nn::ModelAdapter create_ppocrv6_tiny_rec(
       ValueSchema::tensor(std::move(probability_tensor), "ctc_probabilities"));
 }
 
-PpOcrV6TinyDictionary::PpOcrV6TinyDictionary(
-    std::span<const std::byte> dictionary) {
-  if (dictionary.size() > 64 * 1024 ||
-      sha256_hex(dictionary) != kDictionarySha) {
-    throw CompatibilityError(
-        "PP-OCRv6 tiny dictionary identity does not match the pinned v3.7.0 "
-        "dictionary");
+namespace {
+
+std::vector<std::string> load_dictionary(std::span<const std::byte> dictionary,
+                                         std::size_t byte_limit, std::string_view digest,
+                                         std::int64_t classes, std::string_view capacity) {
+  if (dictionary.size() > byte_limit || sha256_hex(dictionary) != digest) {
+    throw CompatibilityError("PP-OCRv6 " + std::string(capacity) +
+        " dictionary identity does not match the pinned v3.7.0 dictionary");
   }
+  std::vector<std::string> tokens;
   std::string_view lines(reinterpret_cast<const char*>(dictionary.data()),
                          dictionary.size());
-  tokens_.reserve(ppocrv6_tiny_rec_classes);
-  tokens_.emplace_back();
+  tokens.reserve(classes);
+  tokens.emplace_back();
   while (!lines.empty()) {
     const auto newline = lines.find('\n');
     auto token = lines.substr(0, newline);
     if (token.ends_with('\r')) token.remove_suffix(1);
-    tokens_.emplace_back(token);
+    tokens.emplace_back(token);
     if (newline == std::string_view::npos) break;
     lines.remove_prefix(newline + 1);
   }
-  tokens_.emplace_back(" ");
-  if (tokens_.size() != ppocrv6_tiny_rec_classes) {
-    throw InternalError("Incorrect PP-OCRv6 tiny dictionary cardinality");
+  tokens.emplace_back(" ");
+  if (tokens.size() != static_cast<std::size_t>(classes)) {
+    throw InternalError("Incorrect PP-OCRv6 " + std::string(capacity) + " dictionary cardinality");
   }
+  return tokens;
 }
 
-std::vector<std::int64_t> PpOcrV6TinyDictionary::encode(std::string_view text) const {
+std::vector<std::int64_t> encode_tokens(const std::vector<std::string>& tokens,
+                                         std::string_view text, std::string_view capacity) {
   std::vector<std::int64_t> result;
   while (!text.empty()) {
     const auto initial = static_cast<unsigned char>(text.front());
     const std::size_t length = initial < 0x80 ? 1 : initial < 0xe0 ? 2 :
                                initial < 0xf0 ? 3 : 4;
     if (text.size() < length) throw InvalidArgument("Incomplete UTF-8 OCR token");
-    const auto token = std::find(tokens_.begin() + 1, tokens_.end(), text.substr(0, length));
-    if (token == tokens_.end()) throw InvalidArgument("Text contains a token outside the PP-OCRv6 tiny dictionary");
-    result.push_back(std::distance(tokens_.begin(), token));
+    const auto token = std::find(tokens.begin() + 1, tokens.end(), text.substr(0, length));
+    if (token == tokens.end()) {
+      throw InvalidArgument("Text contains a token outside the PP-OCRv6 " +
+                            std::string(capacity) + " dictionary");
+    }
+    result.push_back(std::distance(tokens.begin(), token));
     text.remove_prefix(length);
   }
   return result;
 }
 
-std::vector<RecognizedText> PpOcrV6TinyDictionary::decode(
-    const Tensor& probabilities) const {
+std::vector<RecognizedText> decode_tokens(const std::vector<std::string>& tokens,
+                                         const Tensor& probabilities, std::string_view capacity) {
+  const auto classes = static_cast<std::int64_t>(tokens.size());
   if (!probabilities.defined() || probabilities.dim() != 3 ||
-      probabilities.size(2) != ppocrv6_tiny_rec_classes ||
+      probabilities.size(2) != classes ||
       !probabilities.is_floating_point() ||
       probabilities.layout() != torch::kStrided) {
-    throw InvalidArgument(
-        "PP-OCRv6 tiny CTC expects floating [B,T,6906] probabilities");
+    throw InvalidArgument("PP-OCRv6 " + std::string(capacity) +
+        " CTC expects floating [B,T," + std::to_string(classes) + "] probabilities");
   }
   auto [scores, indices] = probabilities.detach().max(2);
   const auto score_rows = scores.to(torch::kCPU, torch::kFloat64).contiguous();
@@ -279,11 +288,11 @@ std::vector<RecognizedText> PpOcrV6TinyDictionary::decode(
       const auto token = index[row][step];
       const auto confidence = score[row][step];
       if (!std::isfinite(confidence) || confidence < 0.0 || confidence > 1.0) {
-        throw InvalidArgument(
-            "PP-OCRv6 tiny CTC received an invalid step confidence");
+        throw InvalidArgument("PP-OCRv6 " + std::string(capacity) +
+                              " CTC received an invalid step confidence");
       }
       if (token != 0 && token != previous) {
-        result.text += tokens_[static_cast<std::size_t>(token)];
+        result.text += tokens[static_cast<std::size_t>(token)];
         result.confidence += confidence;
         ++retained;
       }
@@ -293,6 +302,33 @@ std::vector<RecognizedText> PpOcrV6TinyDictionary::decode(
     results.push_back(std::move(result));
   }
   return results;
+}
+
+}  // namespace
+
+PpOcrV6TinyDictionary::PpOcrV6TinyDictionary(std::span<const std::byte> dictionary)
+    : tokens_(load_dictionary(dictionary, 64 * 1024, kDictionarySha,
+                              ppocrv6_tiny_rec_classes, "tiny")) {}
+
+std::vector<std::int64_t> PpOcrV6TinyDictionary::encode(std::string_view text) const {
+  return encode_tokens(tokens_, text, "tiny");
+}
+
+std::vector<RecognizedText> PpOcrV6TinyDictionary::decode(const Tensor& probabilities) const {
+  return decode_tokens(tokens_, probabilities, "tiny");
+}
+
+PpOcrV6SmallDictionary::PpOcrV6SmallDictionary(std::span<const std::byte> dictionary)
+    : tokens_(load_dictionary(dictionary, 74947,
+                              "b5f2bfe2bdd9448429e3e82b51c789775d9b42f2403d082b00662eb77e401c5d",
+                              ppocrv6_small_rec_classes, "small")) {}
+
+std::vector<std::int64_t> PpOcrV6SmallDictionary::encode(std::string_view text) const {
+  return encode_tokens(tokens_, text, "small");
+}
+
+std::vector<RecognizedText> PpOcrV6SmallDictionary::decode(const Tensor& probabilities) const {
+  return decode_tokens(tokens_, probabilities, "small");
 }
 
 }  // namespace jyppx::liuding::models::ocr

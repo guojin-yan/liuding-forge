@@ -4,6 +4,10 @@
 
 ## [Unreleased]
 
+- PP-OCRv6 small 识别器支持原生 CTC 与 NRTR 训练、官方训练权重微调、Adam 检查点续训及裁片评估。
+
+- PP-OCRv6 small 识别训练直接移交已序列化的状态缓冲区，减少保存 Adam 检查点时的主机内存占用。
+
 - PP-OCRv6 small 检测器支持原生 DB 训练、Adam 与 EMA 检查点续训及检测评估。
 
 - OCR 整页推理和评估支持用固定 PP-OCRv6 small 部署检测权重搭配 tiny 识别器。

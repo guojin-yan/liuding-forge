@@ -53,6 +53,7 @@ using torch::Device;
 using torch::Tensor;
 constexpr std::uint64_t kMetadataBytes = 1U << 20;
 constexpr std::uint64_t kStateBytes = 256U << 20;
+constexpr std::uint64_t kSmallRecStateBytes = 384U << 20;
 constexpr auto kParticipant = "ppocrv6-tiny";
 
 void configure_cpu_inference(const Device& device) {
@@ -89,7 +90,7 @@ std::string read(const fs::path& path, std::uint64_t limit) {
   return result;
 }
 
-auto bytes(const std::string& value) { return std::as_bytes(std::span(value)); }
+auto bytes(std::string_view value) { return std::as_bytes(std::span(value)); }
 
 std::string string_from(std::span<const std::byte> value) {
   return {reinterpret_cast<const char*>(value.data()), value.size()};
@@ -134,6 +135,7 @@ o::PpOcrV6TinyNrtrMode parse_nrtr_mode(const Json& json) {
 struct Recipe {
   bool recognition;
   bool small_detector;
+  bool small_recognizer;
   fs::path manifest;
   fs::path dictionary_path;
   std::string dictionary;
@@ -164,6 +166,7 @@ struct Recipe {
                 {"dictionary_sha256",
                  recognition ? j::sha256_hex(bytes(dictionary)) : ""}};
     if (small_detector) result["det_model"] = o::ppocrv6_small_det_name;
+    if (small_recognizer) result["rec_model"] = o::ppocrv6_small_rec_name;
     if (nrtr_mode == o::PpOcrV6TinyNrtrMode::paddle) result["nrtr_mode"] = "paddle";
     if (nrtr_mode == o::PpOcrV6TinyNrtrMode::paddle_3_7) result["nrtr_mode"] = "paddle_3_7";
     if (l2 != 0) result["l2"] = l2;
@@ -202,11 +205,23 @@ bool parse_small_detector(const Json& json) {
   throw j::InvalidArgument("Unknown OCR detector model");
 }
 
+bool parse_small_recognizer(const Json& json) {
+  const auto model = json.find("rec_model");
+  if (model == json.end()) return false;
+  if (json.at("task") != "rec")
+    throw j::InvalidArgument("OCR rec_model requires a recognition recipe");
+  if (const auto* name = model->get_ptr<const Json::string_t*>()) {
+    if (*name == o::ppocrv6_small_rec_name) return true;
+    if (*name == o::ppocrv6_tiny_rec_name) return false;
+  }
+  throw j::InvalidArgument("Unknown OCR recognition model");
+}
+
 Recipe parse_recipe(const fs::path& path, const Json& json) {
   fields(json, {"schema_version", "task", "manifest", "dictionary", "device",
                 "height", "width", "batch", "epochs", "seed", "learning_rate",
                 "l2", "ctc_l2", "ctc_hidden_l2", "nrtr_mode", "lr_schedule",
-                "warmup_epochs", "paddle_ema_decay", "det_model"});
+                "warmup_epochs", "paddle_ema_decay", "det_model", "rec_model"});
   const auto task = json.at("task").get<std::string>();
   if (json.at("schema_version") != 1 || (task != "rec" && task != "det"))
     throw j::InvalidArgument("Unsupported OCR recipe version or task");
@@ -227,6 +242,7 @@ Recipe parse_recipe(const fs::path& path, const Json& json) {
   if (!paddle_cosine && warmup_epochs != 0)
     throw j::InvalidArgument("OCR warmup_epochs requires paddle_cosine");
   const bool rec = task == "rec";
+  const bool small_rec = parse_small_recognizer(json);
   if (!rec && json.contains("dictionary"))
     throw j::InvalidArgument("Detection recipe takes no dictionary");
   if (!rec && json.contains("nrtr_mode"))
@@ -235,6 +251,12 @@ Recipe parse_recipe(const fs::path& path, const Json& json) {
     throw j::InvalidArgument("Detection recipe takes no ctc_l2");
   if (!rec && json.contains("ctc_hidden_l2"))
     throw j::InvalidArgument("Detection recipe takes no ctc_hidden_l2");
+  if (small_rec && json.contains("ctc_hidden_l2"))
+    throw j::InvalidArgument("PP-OCRv6 small has a single CTC projection");
+  const auto nrtr_mode = small_rec && !json.contains("nrtr_mode")
+      ? o::PpOcrV6TinyNrtrMode::paddle_3_7 : parse_nrtr_mode(json);
+  if (small_rec && nrtr_mode != o::PpOcrV6TinyNrtrMode::paddle_3_7)
+    throw j::InvalidArgument("PP-OCRv6 small requires nrtr_mode paddle_3_7");
   const auto l2_coefficient = [&](const char* key) {
     const auto value = json.find(key);
     if (value == json.end()) return 0.0;
@@ -250,6 +272,7 @@ Recipe parse_recipe(const fs::path& path, const Json& json) {
       rec ? resolve(base, json.at("dictionary")) : fs::path{};
   Recipe recipe{rec,
                 parse_small_detector(json),
+                small_rec,
                 resolve(base, json.at("manifest")),
                 dictionary_path,
                 rec ? read(dictionary_path, kMetadataBytes) : std::string{},
@@ -265,7 +288,7 @@ Recipe parse_recipe(const fs::path& path, const Json& json) {
                 l2_coefficient("l2"),
                 l2_coefficient("ctc_l2"),
                 l2_coefficient("ctc_hidden_l2"),
-                parse_nrtr_mode(json),
+                nrtr_mode,
                 parse_paddle_ema_decay(json)};
   const auto dimension = [&](const char* key, int default_value) {
     const auto value =
@@ -479,10 +502,10 @@ std::vector<std::size_t> order(std::size_t size, std::uint64_t seed,
   return indices;
 }
 
-j::interop::FileStateArchiveOptions archive_options(bool read_only) {
+j::interop::FileStateArchiveOptions archive_options(bool read_only, std::uint64_t state_bytes) {
   j::interop::FileStateArchiveOptions settings;
-  settings.max_artifact_bytes = kStateBytes + 8 * kMetadataBytes;
-  settings.max_field_bytes = kStateBytes;
+  settings.max_artifact_bytes = state_bytes + 8 * kMetadataBytes;
+  settings.max_field_bytes = state_bytes;
   settings.read_only = read_only;
   return settings;
 }
@@ -560,7 +583,9 @@ torch::optim::Adam make_optimizer(const Module& model, const Recipe& recipe) {
       output_projection.push_back(parameter.value());
     else if (recipe.ctc_hidden_l2 != 0 && (key == "ctc1.weight" || key == "ctc1.bias"))
       hidden_projection.push_back(parameter.value());
-    else if (!recipe.recognition && recipe.l2 != 0 && key.starts_with("stem_") &&
+    else if (recipe.l2 != 0 &&
+             ((!recipe.recognition && key.starts_with("stem_")) ||
+              (recipe.small_recognizer && key.starts_with("stem"))) &&
              (key.ends_with(".norm.weight") || key.ends_with(".norm.bias")))
       stem.push_back(parameter.value());
     else
@@ -599,18 +624,38 @@ void save(const fs::path& path, const Json& metadata, const Module& model,
   state.write("optimizer", optim);
   state.write("rng", random);
   if (ema) state.write("ema", ema->values());
-  std::ostringstream stream(std::ios::binary);
-  state.save_to(stream);
-  j::interop::FileStateArchive archive(path, archive_options(false));
+  const auto capacity = parse_small_recognizer(metadata.at("recipe"))
+      ? kSmallRecStateBytes : kStateBytes;
+  j::interop::FileStateArchive archive(path, archive_options(false, capacity));
   archive.begin({{kParticipant,
                   ema ? 2U : 1U,
                   j::RestoreLevel::bounded,
                   {{"metadata", "application/json", kMetadataBytes, true},
-                   {"state", "application/octet-stream", kStateBytes, true}},
+                   {"state", "application/octet-stream", capacity, true}},
                   {"Backend kernels may be nondeterministic."}}});
   auto& writer = archive.writer_for(kParticipant);
   writer.write_blob("metadata", bytes(metadata.dump()));
-  writer.write_blob("state", bytes(stream.str()));
+  if (capacity == kSmallRecStateBytes) {
+    std::vector<std::byte> serialized;
+    serialized.reserve(capacity);
+    state.save_to([&](const void* data, std::size_t size) {
+      if (size > capacity - serialized.size())
+        throw j::ResourceExhausted("OCR serialized state exceeds its checkpoint budget");
+      if (size == 0) return size;
+      if (data) {
+        const auto* first = static_cast<const std::byte*>(data);
+        serialized.insert(serialized.end(), first, first + size);
+      } else {
+        serialized.resize(serialized.size() + size);
+      }
+      return size;
+    });
+    archive.write_owned_blob(kParticipant, "state", std::move(serialized));
+  } else {
+    std::ostringstream stream(std::ios::binary);
+    state.save_to(stream);
+    writer.write_blob("state", bytes(stream.view()));
+  }
   archive.commit();
 }
 
@@ -618,15 +663,19 @@ struct Checkpoint {
   j::interop::FileStateArchive archive;
   Json metadata;
   std::optional<double> ema_decay;
+  std::uint64_t state_bytes;
 
-  explicit Checkpoint(const fs::path& path)
-      : archive(path, archive_options(true)) {
+  explicit Checkpoint(const fs::path& path, bool small_recognizer = false)
+      : archive(path, archive_options(true, small_recognizer ? kSmallRecStateBytes : kStateBytes)),
+        state_bytes(small_recognizer ? kSmallRecStateBytes : kStateBytes) {
     const auto& reader = archive.reader_for(kParticipant);
     const auto version = reader.manifest().schema_version;
     if (version != 1 && version != 2)
       throw j::CompatibilityError("Unsupported OCR checkpoint schema");
     metadata =
         Json::parse(string_from(reader.read_blob("metadata", kMetadataBytes)));
+    if (parse_small_recognizer(metadata.at("recipe")) != small_recognizer)
+      throw j::CompatibilityError("OCR recognition checkpoint model mismatch");
     ema_decay = parse_paddle_ema_decay(metadata.at("recipe"));
     if ((version == 2) != ema_decay.has_value())
       throw j::CompatibilityError("OCR detection EMA checkpoint schema mismatch");
@@ -638,7 +687,7 @@ struct Checkpoint {
     if (metadata.at("recipe").at("task").get_ref<const std::string&>() != task)
       throw j::CompatibilityError("OCR checkpoint task mismatch");
     const auto payload =
-        archive.reader_for(kParticipant).read_blob("state", kStateBytes);
+        archive.reader_for(kParticipant).read_blob("state", state_bytes);
     torch::serialize::InputArchive state, network;
     state.load_from(reinterpret_cast<const char*>(payload.data()),
                     payload.size(), device);
@@ -724,6 +773,20 @@ o::OcrRecognizer load_recognizer(const fs::path& weights,
   o::PpOcrV6TinyRecTraining model(parse_nrtr_mode(saved.metadata.at("recipe")));
   model->to(device);
   saved.load(model.ptr(), "rec", device);
+  model->eval();
+  return model;
+}
+
+o::PpOcrV6SmallRecTraining load_small_recognizer(const fs::path& weights,
+                                                const fs::path& checkpoint,
+                                                const Device& device) {
+  auto model = weights.empty() ? o::PpOcrV6SmallRecTraining()
+      : o::PpOcrV6SmallRecTraining(bytes(read(weights, o::ppocrv6_small_rec_training_weights_bytes)));
+  if (weights.empty()) {
+    Checkpoint saved(checkpoint, true);
+    saved.load(model.ptr(), "rec", torch::kCPU);
+  }
+  model->to(device);
   model->eval();
   return model;
 }
@@ -947,12 +1010,19 @@ Json train(const fs::path& path, const Json& specification,
   const bool gpu = recipe.device.is_cuda();
   j::core::manual_seed(recipe.seed, gpu);
   o::PpOcrV6TinyRecTraining rec{nullptr};
+  o::PpOcrV6SmallRecTraining small_rec{nullptr};
   std::variant<o::PpOcrV6TinyDetTraining, o::PpOcrV6SmallDetTraining> det{o::PpOcrV6TinyDetTraining{nullptr}};
-  std::unique_ptr<o::PpOcrV6TinyDictionary> dictionary;
+  std::optional<o::PpOcrV6TinyDictionary> dictionary;
+  std::optional<o::PpOcrV6SmallDictionary> small_dictionary;
   Module model;
-  if (recipe.recognition) {
-    dictionary =
-        std::make_unique<o::PpOcrV6TinyDictionary>(bytes(recipe.dictionary));
+  if (recipe.small_recognizer) {
+    small_dictionary.emplace(bytes(recipe.dictionary));
+    small_rec = initial_weights.empty()
+        ? o::PpOcrV6SmallRecTraining()
+        : o::PpOcrV6SmallRecTraining(bytes(read(initial_weights, o::ppocrv6_small_rec_training_weights_bytes)));
+    model = small_rec.ptr();
+  } else if (recipe.recognition) {
+    dictionary.emplace(bytes(recipe.dictionary));
     rec = initial_weights.empty()
         ? o::PpOcrV6TinyRecTraining(recipe.nrtr_mode)
         : o::PpOcrV6TinyRecTraining(bytes(read(initial_weights, 80U << 20)));
@@ -971,9 +1041,10 @@ Json train(const fs::path& path, const Json& specification,
   std::uint64_t start = 0;
   Json initialization;
   if (!initial_weights.empty())
-    initialization = o::ppocrv6_tiny_rec_training_weights_sha256;
+    initialization = recipe.small_recognizer ? o::ppocrv6_small_rec_training_weights_sha256
+                                             : o::ppocrv6_tiny_rec_training_weights_sha256;
   if (!resume.empty()) {
-    Checkpoint saved(resume);
+    Checkpoint saved(resume, recipe.small_recognizer);
     if (saved.metadata.at("recipe") != identity ||
         saved.metadata.at("dataset_sha256") != data.identity)
       throw j::CompatibilityError(
@@ -1029,7 +1100,10 @@ Json train(const fs::path& path, const Json& specification,
     optimizer.zero_grad();
     const auto batch = torch::stack(images).to(recipe.device);
     Tensor loss;
-    if (recipe.recognition) {
+    if (recipe.small_recognizer) {
+      const auto encoded = o::encode_recognition_targets(*small_dictionary, labels);
+      loss = o::ppocrv6_small_rec_loss(small_rec->forward(batch, encoded), encoded).total;
+    } else if (recipe.recognition) {
       const auto encoded = o::encode_recognition_targets(*dictionary, labels);
       loss =
           o::ppocrv6_tiny_rec_loss(rec->forward(batch, encoded), encoded).total;
@@ -1054,6 +1128,7 @@ Json train(const fs::path& path, const Json& specification,
                 {"next_step", end}};
   if (!initialization.is_null())
     metadata["initial_weights_sha256"] = std::move(initialization);
+  optimizer.zero_grad();
   save(checkpoint, metadata, model, optimizer, gpu, ema ? &*ema : nullptr);
   metadata["completed"] = end == total;
   metadata["last_loss"] = last_loss;
@@ -1073,29 +1148,37 @@ Json validate(const fs::path& path, const Json& specification,
               {"dataset_sha256", data.identity},
               {"samples", data.entries.size()}};
   if (recipe.recognition) {
-    o::PpOcrV6TinyDictionary dictionary(bytes(recipe.dictionary));
-    auto model = load_recognizer(weights, checkpoint, recipe.device);
     std::uint64_t errors = 0, characters = 0, exact = 0;
-    for (const auto& sample : data.entries) {
-      const auto input =
-          o::prepare_ocr_line(image(sample), recipe.width, recipe.height);
-      const auto batch = input.unsqueeze(0).to(recipe.device);
-      const auto decoded = dictionary.decode(std::visit(
-          [&](auto& network) {
+    const auto evaluate = [&](const auto& dictionary, auto&& predict) {
+      for (const auto& sample : data.entries) {
+        const auto input = o::prepare_ocr_line(image(sample), recipe.width, recipe.height);
+        const auto batch = input.unsqueeze(0).to(recipe.device);
+        const auto decoded = dictionary.decode(predict(batch));
+        const auto expected = dictionary.encode(sample.text);
+        if (expected.empty())
+          throw j::InvalidArgument("Empty OCR validation label");
+        errors += edit_distance(expected, dictionary.encode(decoded.front().text));
+        characters += expected.size();
+        exact += decoded.front().text == sample.text;
+      }
+    };
+    if (recipe.small_recognizer) {
+      o::PpOcrV6SmallDictionary dictionary(bytes(recipe.dictionary));
+      auto model = load_small_recognizer(weights, checkpoint, recipe.device);
+      evaluate(dictionary, [&](const Tensor& batch) { return model->recognize(batch); });
+      result["rec_model"] = o::ppocrv6_small_rec_name;
+    } else {
+      o::PpOcrV6TinyDictionary dictionary(bytes(recipe.dictionary));
+      auto model = load_recognizer(weights, checkpoint, recipe.device);
+      evaluate(dictionary, [&](const Tensor& batch) {
+        return std::visit([&](auto& network) {
             if constexpr (std::is_same_v<std::decay_t<decltype(network)>,
                                          o::PpOcrV6TinyRec>)
               return network->forward(batch);
             else
               return network->recognize(batch);
-          },
-          model));
-      const auto expected = dictionary.encode(sample.text);
-      if (expected.empty())
-        throw j::InvalidArgument("Empty OCR validation label");
-      errors +=
-          edit_distance(expected, dictionary.encode(decoded.front().text));
-      characters += expected.size();
-      exact += decoded.front().text == sample.text;
+        }, model);
+      });
     }
     result.update(Json{{"task", "rec"},
                        {"character_errors", errors},

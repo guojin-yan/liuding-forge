@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "task": "rec",
+  "rec_model": "ppocrv6_small_rec",
+  "manifest": "text-line-annotations.json",
+  "dictionary": "ppocrv6_dict.txt",
+  "device": "cpu",
+  "height": 48,
+  "width": 320,
+  "batch": 4,
+  "epochs": 100,
+  "seed": 42,
+  "learning_rate": 0.0005,
+  "l2": 0.00003,
+  "ctc_l2": 0.00001,
+  "lr_schedule": "paddle_cosine",
+  "warmup_epochs": 5
+}

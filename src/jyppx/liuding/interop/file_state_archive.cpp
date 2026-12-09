@@ -207,6 +207,17 @@ class FieldWriter final : public StateWriter {
 
   void write_blob(std::string_view name,
                   std::span<const std::byte> data) override {
+    validate_field(name, data.size());
+    store(name, std::vector<std::byte>(data.begin(), data.end()));
+  }
+
+  void write_owned_blob(std::string_view name, std::vector<std::byte>&& data) {
+    validate_field(name, data.size());
+    store(name, std::move(data));
+  }
+
+ private:
+  void validate_field(std::string_view name, std::size_t size) const {
     const auto field = std::find_if(
         participant_.manifest.fields.begin(),
         participant_.manifest.fields.end(),
@@ -217,21 +228,23 @@ class FieldWriter final : public StateWriter {
     if (participant_.blobs.contains(std::string(name))) {
       malformed("write.field", "duplicate field " + std::string(name));
     }
-    if (data.size() > field->max_bytes) {
-      resource("write.field.declared", field->max_bytes, data.size());
+    if (size > field->max_bytes) {
+      resource("write.field.declared", field->max_bytes, size);
     }
-    if (data.size() > options_.max_field_bytes) {
-      resource("write.field", options_.max_field_bytes, data.size());
+    if (size > options_.max_field_bytes) {
+      resource("write.field", options_.max_field_bytes, size);
     }
-    if (data.size() > options_.max_artifact_bytes - total_) {
-      resource("write.total", options_.max_artifact_bytes, data.size());
+    if (size > options_.max_artifact_bytes - total_) {
+      resource("write.total", options_.max_artifact_bytes, size);
     }
-    participant_.blobs.emplace(
-        std::string(name), std::vector<std::byte>(data.begin(), data.end()));
-    total_ += data.size();
   }
 
- private:
+  void store(std::string_view name, std::vector<std::byte>&& bytes) {
+    const auto size = bytes.size();
+    participant_.blobs.emplace(std::string(name), std::move(bytes));
+    total_ += size;
+  }
+
   StoredParticipant& participant_;
   std::uint64_t& total_;
   const FileStateArchiveOptions& options_;
@@ -734,6 +747,12 @@ StateWriter& FileStateArchive::writer_for(std::string_view participant_id) {
   if (found == impl_->writers_.end())
     throw InvalidArgument("Unknown checkpoint participant");
   return *found->second;
+}
+
+void FileStateArchive::write_owned_blob(std::string_view participant_id,
+                                       std::string_view name,
+                                       std::vector<std::byte>&& bytes) {
+  static_cast<FieldWriter&>(writer_for(participant_id)).write_owned_blob(name, std::move(bytes));
 }
 
 void FileStateArchive::commit() {

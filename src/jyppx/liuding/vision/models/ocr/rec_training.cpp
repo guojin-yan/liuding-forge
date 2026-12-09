@@ -20,6 +20,7 @@
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <optional>
 #include <vector>
 
 namespace jyppx::liuding::models::ocr {
@@ -44,20 +45,26 @@ struct TrainingWeight {
 constexpr std::array<TrainingWeight, 290> kTrainingWeights{{
 #include "rec_training_weights.inc"
 }};
+constexpr std::array<TrainingWeight, 422> kSmallTrainingWeights{{
+#include "rec_small_training_weights.inc"
+}};
 
 void load_training_weights(torch::nn::Module& model,
-                           std::span<const std::byte> weights) {
+                           std::span<const std::byte> weights,
+                           std::size_t expected_bytes, std::string_view digest,
+                           std::span<const TrainingWeight> fields,
+                           std::size_t batch_counters, std::string_view capacity) {
   static_assert(std::endian::native == std::endian::little && sizeof(float) == 4);
-  if (weights.size() != ppocrv6_tiny_rec_training_weights_bytes ||
-      sha256_hex(weights) != ppocrv6_tiny_rec_training_weights_sha256) {
-    throw CompatibilityError("PP-OCRv6 tiny recognition training weight identity mismatch");
+  if (weights.size() != expected_bytes || sha256_hex(weights) != digest) {
+    throw CompatibilityError("PP-OCRv6 " + std::string(capacity) +
+                             " recognition training weight identity mismatch");
   }
   torch::NoGradGuard guard;
   const auto parameters = model.named_parameters();
   const auto buffers = model.named_buffers();
-  if (parameters.size() + buffers.size() != kTrainingWeights.size() + 38)
+  if (parameters.size() + buffers.size() != fields.size() + batch_counters)
     throw InternalError("Incomplete PP-OCRv6 recognition training state inventory");
-  for (const auto& field : kTrainingWeights) {
+  for (const auto& field : fields) {
     const auto* destination = parameters.find(field.name);
     if (!destination) destination = buffers.find(field.name);
     if (!destination || field.offset > weights.size() ||
@@ -133,7 +140,85 @@ struct NrtrBlock : torch::nn::Module {
   torch::nn::LayerNorm norm1{nullptr}, norm2{nullptr}, norm3{nullptr};
 };
 
-std::int64_t verify_targets(const RecognitionTargets& targets, std::int64_t batch) {
+struct NrtrHead {
+  NrtrHead(torch::nn::Module& owner, std::int64_t channels, std::int64_t classes,
+           bool paddle_layout)
+      : paddle_layout(paddle_layout) {
+    memory = owner.register_module("nrtr_memory", torch::nn::Linear(
+        torch::nn::LinearOptions(channels, kDim).bias(!paddle_layout)));
+    embedding = owner.register_module("nrtr_embedding", torch::nn::Embedding(
+        torch::nn::EmbeddingOptions(classes, kDim).padding_idx(0)));
+    torch::nn::init::normal_(embedding->weight, 0, 1.0 / std::sqrt(static_cast<double>(kDim)));
+    for (int layer = 0; layer < 4; ++layer) {
+      decoder.push_back(owner.register_module("nrtr_layer" + std::to_string(layer),
+                                               std::make_shared<NrtrBlock>()));
+    }
+    word = owner.register_module("nrtr_word", torch::nn::Linear(
+        torch::nn::LinearOptions(kDim, classes).bias(false)));
+    torch::nn::init::xavier_normal_(word->weight);
+    const auto positions = torch::arange(ppocrv6_tiny_max_label_tokens + 1, torch::kFloat32).unsqueeze(1);
+    const auto exponent = torch::arange(0, kDim, 2, torch::kFloat32) * (-std::log(10000.0) / kDim);
+    const auto omega = positions * exponent.exp();
+    position = owner.register_buffer("nrtr_position",
+        torch::stack({omega.sin(), omega.cos()}, -1).flatten(1).unsqueeze(0));
+  }
+
+  Tensor forward(const Tensor& pooled, const Tensor& token_ids) {
+    const auto encoded = memory(pooled.transpose(1, 2));
+    const auto t = token_ids.size(1);
+    auto target = embedding(token_ids);
+    if (paddle_layout) target.masked_fill_(token_ids.eq(0).unsqueeze(-1), 0);
+    target = target * std::sqrt(static_cast<double>(kDim));
+    target = torch::dropout(target + position.narrow(1, 0, t), kDropout, true);
+    const auto causal = torch::full({t, t}, -std::numeric_limits<float>::infinity(), pooled.options()).triu(1);
+    for (auto& layer : decoder) target = layer->forward(target, encoded, causal);
+    return word(target);
+  }
+
+  bool paddle_layout;
+  torch::nn::Linear memory{nullptr}, word{nullptr};
+  torch::nn::Embedding embedding{nullptr};
+  Tensor position;
+  std::vector<std::shared_ptr<NrtrBlock>> decoder;
+};
+
+struct LightSvtrBlock : torch::nn::Module {
+  static constexpr std::int64_t channels = 120;
+  static constexpr std::int64_t heads = 8;
+  static constexpr std::int64_t head_dim = channels / heads;
+
+  LightSvtrBlock()
+      : norm1(register_module("norm1", torch::nn::LayerNorm(
+            torch::nn::LayerNormOptions({channels})))),
+        norm2(register_module("norm2", torch::nn::LayerNorm(
+            torch::nn::LayerNormOptions({channels})))),
+        qkv(linear("qkv", channels, 3 * channels)),
+        projection(linear("projection", channels, channels)),
+        fc1(linear("fc1", channels, 2 * channels)),
+        fc2(linear("fc2", 2 * channels, channels)) {}
+
+  Tensor forward(const Tensor& tokens) {
+    const auto packed = qkv(norm1(tokens)).reshape(
+        {tokens.size(0), tokens.size(1), 3, heads, head_dim}).permute({2, 0, 3, 1, 4});
+    const auto query = packed[0] * (1.0 / std::sqrt(static_cast<double>(head_dim)));
+    const auto attention = dropout(query.matmul(packed[1].transpose(-2, -1)).softmax(-1));
+    const auto mixed = attention.matmul(packed[2]).transpose(1, 2).reshape_as(tokens);
+    const auto hidden = tokens + dropout(projection(mixed));
+    return hidden + dropout(fc2(dropout(torch::silu(fc1(norm2(hidden))))));
+  }
+
+  Tensor dropout(const Tensor& input) const { return torch::dropout(input, kDropout, is_training()); }
+
+  torch::nn::Linear linear(const char* name, std::int64_t input, std::int64_t output) {
+    return register_module(name, torch::nn::Linear(input, output));
+  }
+
+  torch::nn::LayerNorm norm1, norm2;
+  torch::nn::Linear qkv, projection, fc1, fc2;
+};
+
+std::int64_t verify_targets(const RecognitionTargets& targets, std::int64_t batch,
+                            std::int64_t classes) {
   const auto valid = [](const Tensor& value, int rank) {
     return value.defined() && value.dim() == rank && value.device().is_cpu() &&
            value.scalar_type() == torch::kInt64 && value.layout() == torch::kStrided;
@@ -158,7 +243,7 @@ std::int64_t verify_targets(const RecognitionTargets& targets, std::int64_t batc
     for (std::int64_t j = 0; j < targets.ctc.size(1); ++j) {
       const auto label = labels[i][j];
       if (j < length) {
-        if (label < 1 || label >= ppocrv6_tiny_rec_classes || nrtr[i][j + 1] != label + 3) {
+        if (label < 1 || label >= classes || nrtr[i][j + 1] != label + 3) {
           throw InvalidArgument("Invalid or inconsistent PP-OCRv6 character ID");
         }
         if (j > 0 && labels[i][j - 1] == label) ++required_steps;
@@ -187,8 +272,7 @@ void verify_image(const Tensor& image, bool training) {
 }  // namespace
 
 struct PpOcrV6TinyRecTrainingImpl::Impl {
-  Impl(PpOcrV6TinyRecTrainingImpl& owner, PpOcrV6TinyNrtrMode nrtr_mode)
-      : paddle_nrtr(nrtr_mode != PpOcrV6TinyNrtrMode::legacy) {
+  Impl(PpOcrV6TinyRecTrainingImpl& owner, PpOcrV6TinyNrtrMode nrtr_mode) {
     const auto classes = nrtr_mode == PpOcrV6TinyNrtrMode::paddle_3_7
         ? ppocrv6_tiny_paddle_3_7_nrtr_classes : ppocrv6_tiny_nrtr_classes;
     stem1 = owner.register_module("stem1", std::make_shared<ConvNorm>(
@@ -210,23 +294,7 @@ struct PpOcrV6TinyRecTrainingImpl::Impl {
     norm2 = owner.register_module("guide_norm2", torch::nn::BatchNorm1d(160));
     ctc1 = owner.register_module("ctc1", torch::nn::Linear(160, 80));
     ctc2 = owner.register_module("ctc2", torch::nn::Linear(80, ppocrv6_tiny_rec_classes));
-    memory = owner.register_module("nrtr_memory", torch::nn::Linear(
-        torch::nn::LinearOptions(160, kDim).bias(!paddle_nrtr)));
-    embedding = owner.register_module("nrtr_embedding", torch::nn::Embedding(
-        torch::nn::EmbeddingOptions(classes, kDim).padding_idx(0)));
-    torch::nn::init::normal_(embedding->weight, 0, 1.0 / std::sqrt(static_cast<double>(kDim)));
-    for (int layer = 0; layer < 4; ++layer) {
-      decoder.push_back(owner.register_module("nrtr_layer" + std::to_string(layer),
-                                               std::make_shared<NrtrBlock>()));
-    }
-    word = owner.register_module("nrtr_word", torch::nn::Linear(
-        torch::nn::LinearOptions(kDim, classes).bias(false)));
-    torch::nn::init::xavier_normal_(word->weight);
-    const auto positions = torch::arange(ppocrv6_tiny_max_label_tokens + 1, torch::kFloat32).unsqueeze(1);
-    const auto exponent = torch::arange(0, kDim, 2, torch::kFloat32) * (-std::log(10000.0) / kDim);
-    const auto omega = positions * exponent.exp();
-    position = owner.register_buffer("nrtr_position",
-        torch::stack({omega.sin(), omega.cos()}, -1).flatten(1).unsqueeze(0));
+    nrtr.emplace(owner, 160, classes, nrtr_mode != PpOcrV6TinyNrtrMode::legacy);
   }
 
   Tensor features(const Tensor& images) {
@@ -241,31 +309,78 @@ struct PpOcrV6TinyRecTrainingImpl::Impl {
     return ctc2(ctc1(hidden.transpose(1, 2)));
   }
 
-  Tensor nrtr(const Tensor& pooled, const Tensor& token_ids) {
-    const auto encoded = memory(pooled.transpose(1, 2));
-    const auto t = token_ids.size(1);
-    auto target = embedding(token_ids);
-    if (paddle_nrtr) target.masked_fill_(token_ids.eq(0).unsqueeze(-1), 0);
-    target = target * std::sqrt(static_cast<double>(kDim));
-    target = torch::dropout(target + position.narrow(1, 0, t), kDropout, true);
-    const auto causal = torch::full({t, t}, -std::numeric_limits<float>::infinity(), pooled.options()).triu(1);
-    for (auto& layer : decoder) target = layer->forward(target, encoded, causal);
-    return word(target);
-  }
-
-  const bool paddle_nrtr;
   std::shared_ptr<ConvNorm> stem1, stem2;
   std::vector<std::shared_ptr<BackboneBlock>> blocks;
   torch::nn::Conv1d guide1{nullptr}, guide2{nullptr};
   torch::nn::BatchNorm1d norm1{nullptr}, norm2{nullptr};
-  torch::nn::Linear ctc1{nullptr}, ctc2{nullptr}, memory{nullptr}, word{nullptr};
-  torch::nn::Embedding embedding{nullptr};
-  Tensor position;
-  std::vector<std::shared_ptr<NrtrBlock>> decoder;
+  torch::nn::Linear ctc1{nullptr}, ctc2{nullptr};
+  std::optional<NrtrHead> nrtr;
 };
 
-RecognitionTargets encode_recognition_targets(const PpOcrV6TinyDictionary& dictionary,
-                                              std::span<const std::string> texts) {
+struct PpOcrV6SmallRecTrainingImpl::Impl {
+  explicit Impl(torch::nn::Module& owner) {
+    using Conv = torch::nn::Conv2dOptions;
+    const auto register_conv = [&](const char* name, Conv options) {
+      return owner.register_module(name, std::make_shared<ConvNorm>(options));
+    };
+    stem1 = register_conv("stem1", Conv(3, 48, 3).stride(2).padding(1));
+    stem2a = register_conv("stem2a", Conv(48, 24, 2));
+    stem2b = register_conv("stem2b", Conv(24, 48, 2));
+    stem3 = register_conv("stem3", Conv(96, 48, 3).stride(2).padding(1));
+    stem4 = register_conv("stem4", Conv(48, 96, 1));
+    constexpr std::array<std::array<std::int64_t, 4>, 13> specs{{
+        {96,96,1,1},{96,96,1,0},{96,96,1,0},{96,192,2,0},{192,192,1,1},
+        {192,192,1,0},{192,192,1,1},{192,192,1,0},{192,192,1,1},{192,192,1,0},
+        {192,384,2,0},{384,384,1,1},{384,384,1,0}}};
+    for (const auto& spec : specs) {
+      blocks.push_back(owner.register_module("block" + std::to_string(blocks.size()),
+          std::make_shared<BackboneBlock>(spec[0], spec[1], spec[2], spec[3] != 0)));
+    }
+    constexpr auto channels = LightSvtrBlock::channels;
+    reduce = register_conv("ctc_reduce", Conv(kDim, channels, 1));
+    local = register_conv("ctc_local", Conv(channels, channels, {1, 7}).groups(channels).padding({0, 3}));
+    skip = register_conv("ctc_skip", Conv(kDim, channels, 1));
+    for (std::size_t block = 0; block < svtr.size(); ++block) {
+      svtr[block] = owner.register_module("ctc_block" + std::to_string(block),
+                                          std::make_shared<LightSvtrBlock>());
+    }
+    norm = owner.register_module("ctc_norm",
+        torch::nn::LayerNorm(torch::nn::LayerNormOptions({channels}).eps(1e-6)));
+    projection = owner.register_module("ctc2", torch::nn::Linear(channels, ppocrv6_small_rec_classes));
+    nrtr.emplace(owner, kDim, ppocrv6_small_nrtr_classes, true);
+  }
+
+  Tensor features(const Tensor& images) {
+    const auto pad = [](const Tensor& input) { return torch::constant_pad_nd(input, {0, 1, 0, 1}); };
+    const auto first = stem1->forward(images).relu();
+    const auto pooled = torch::max_pool2d(pad(first), {2, 2}, {1, 1});
+    const auto branch = stem2b->forward(pad(stem2a->forward(pad(first)).relu())).relu();
+    auto hidden = stem4->forward(stem3->forward(torch::cat({pooled, branch}, 1)).relu()).relu();
+    for (auto& block : blocks) hidden = block->forward(hidden);
+    return hidden;
+  }
+
+  Tensor ctc(const Tensor& pooled) {
+    const auto reduced = torch::silu(reduce->forward(pooled));
+    auto tokens = (reduced + torch::silu(local->forward(reduced))).squeeze(2).transpose(1, 2);
+    for (auto& block : svtr) tokens = block->forward(tokens);
+    const auto residual = torch::silu(skip->forward(pooled)).squeeze(2).transpose(1, 2);
+    return projection(norm(tokens) + residual);
+  }
+
+  std::shared_ptr<ConvNorm> stem1, stem2a, stem2b, stem3, stem4, reduce, local, skip;
+  std::vector<std::shared_ptr<BackboneBlock>> blocks;
+  std::array<std::shared_ptr<LightSvtrBlock>, 2> svtr;
+  torch::nn::LayerNorm norm{nullptr};
+  torch::nn::Linear projection{nullptr};
+  std::optional<NrtrHead> nrtr;
+};
+
+namespace {
+
+template <class Dictionary>
+RecognitionTargets encode_targets(const Dictionary& dictionary, std::span<const std::string> texts,
+                                  std::int64_t classes) {
   const auto batch = static_cast<std::int64_t>(texts.size());
   if (batch < 1 || batch > 512) throw InvalidArgument("Invalid PP-OCRv6 target batch size");
   constexpr auto width = ppocrv6_tiny_max_label_tokens;
@@ -287,8 +402,20 @@ RecognitionTargets encode_recognition_targets(const PpOcrV6TinyDictionary& dicti
       nrtr[i][j + 1] = ids[j] + 3;
     }
   }
-  verify_targets(result, batch);
+  verify_targets(result, batch, classes);
   return result;
+}
+
+}  // namespace
+
+RecognitionTargets encode_recognition_targets(const PpOcrV6TinyDictionary& dictionary,
+                                               std::span<const std::string> texts) {
+  return encode_targets(dictionary, texts, ppocrv6_tiny_rec_classes);
+}
+
+RecognitionTargets encode_recognition_targets(const PpOcrV6SmallDictionary& dictionary,
+                                               std::span<const std::string> texts) {
+  return encode_targets(dictionary, texts, ppocrv6_small_rec_classes);
 }
 
 PpOcrV6TinyRecTrainingImpl::PpOcrV6TinyRecTrainingImpl()
@@ -299,7 +426,8 @@ PpOcrV6TinyRecTrainingImpl::PpOcrV6TinyRecTrainingImpl(PpOcrV6TinyNrtrMode nrtr_
 
 PpOcrV6TinyRecTrainingImpl::PpOcrV6TinyRecTrainingImpl(std::span<const std::byte> paddle_weights)
     : PpOcrV6TinyRecTrainingImpl(PpOcrV6TinyNrtrMode::paddle_3_7) {
-  load_training_weights(*this, paddle_weights);
+  load_training_weights(*this, paddle_weights, ppocrv6_tiny_rec_training_weights_bytes,
+                        ppocrv6_tiny_rec_training_weights_sha256, kTrainingWeights, 38, "tiny");
 }
 
 PpOcrV6TinyRecTrainingImpl::~PpOcrV6TinyRecTrainingImpl() = default;
@@ -308,10 +436,10 @@ RecognitionTrainingOutput PpOcrV6TinyRecTrainingImpl::forward(
     const Tensor& images, const RecognitionTargets& targets) {
   if (!is_training()) throw InvalidArgument("PP-OCRv6 recognition training requires train mode");
   verify_image(images, true);
-  const auto steps = verify_targets(targets, images.size(0)) + 1;
+  const auto steps = verify_targets(targets, images.size(0), ppocrv6_tiny_rec_classes) + 1;
   const auto pooled = torch::adaptive_avg_pool2d(impl_->features(images), {1, kSteps}).squeeze(2);
   const auto ids = targets.nrtr.narrow(1, 0, steps).to(images.device());
-  return {impl_->ctc(pooled), impl_->nrtr(pooled, ids)};
+  return {impl_->ctc(pooled), impl_->nrtr->forward(pooled, ids)};
 }
 
 Tensor PpOcrV6TinyRecTrainingImpl::recognize(const Tensor& images) {
@@ -320,20 +448,49 @@ Tensor PpOcrV6TinyRecTrainingImpl::recognize(const Tensor& images) {
   return impl_->ctc(torch::avg_pool2d(impl_->features(images), {3, 2}).squeeze(2)).softmax(2, torch::kFloat32);
 }
 
-RecognitionLoss ppocrv6_tiny_rec_loss(const RecognitionTrainingOutput& output,
-                                     const RecognitionTargets& targets) {
+PpOcrV6SmallRecTrainingImpl::PpOcrV6SmallRecTrainingImpl()
+    : impl_(std::make_unique<Impl>(*this)) {}
+
+PpOcrV6SmallRecTrainingImpl::PpOcrV6SmallRecTrainingImpl(std::span<const std::byte> paddle_weights)
+    : PpOcrV6SmallRecTrainingImpl() {
+  load_training_weights(*this, paddle_weights, ppocrv6_small_rec_training_weights_bytes,
+                        ppocrv6_small_rec_training_weights_sha256, kSmallTrainingWeights, 58, "small");
+}
+
+PpOcrV6SmallRecTrainingImpl::~PpOcrV6SmallRecTrainingImpl() = default;
+
+RecognitionTrainingOutput PpOcrV6SmallRecTrainingImpl::forward(
+    const Tensor& images, const RecognitionTargets& targets) {
+  if (!is_training()) throw InvalidArgument("PP-OCRv6 recognition training requires train mode");
+  verify_image(images, true);
+  const auto steps = verify_targets(targets, images.size(0), ppocrv6_small_rec_classes) + 1;
+  const auto pooled = torch::adaptive_avg_pool2d(impl_->features(images), {1, kSteps});
+  const auto ids = targets.nrtr.narrow(1, 0, steps).to(images.device());
+  return {impl_->ctc(pooled), impl_->nrtr->forward(pooled.squeeze(2), ids)};
+}
+
+Tensor PpOcrV6SmallRecTrainingImpl::recognize(const Tensor& images) {
+  if (is_training()) throw InvalidArgument("PP-OCRv6 recognition inference requires eval mode");
+  verify_image(images, false);
+  return impl_->ctc(torch::avg_pool2d(impl_->features(images), {3, 2})).softmax(2, torch::kFloat32);
+}
+
+namespace {
+
+RecognitionLoss recognition_loss(const RecognitionTrainingOutput& output,
+                                 const RecognitionTargets& targets, std::int64_t ctc_classes,
+                                 std::int64_t nrtr_classes, std::int64_t alternate_nrtr_classes) {
   const auto& ctc = output.ctc_logits;
   const auto& nrtr = output.nrtr_logits;
   if (!ctc.defined() || ctc.dim() != 3 || ctc.size(1) != kSteps ||
-      ctc.size(2) != ppocrv6_tiny_rec_classes || ctc.scalar_type() != torch::kFloat32 ||
+      ctc.size(2) != ctc_classes || ctc.scalar_type() != torch::kFloat32 ||
       !nrtr.defined() || nrtr.dim() != 3 || nrtr.size(0) != ctc.size(0) ||
-      (nrtr.size(2) != ppocrv6_tiny_nrtr_classes &&
-       nrtr.size(2) != ppocrv6_tiny_paddle_3_7_nrtr_classes) ||
+      (nrtr.size(2) != nrtr_classes && nrtr.size(2) != alternate_nrtr_classes) ||
       nrtr.scalar_type() != torch::kFloat32 ||
       nrtr.device() != ctc.device()) {
     throw InvalidArgument("Invalid PP-OCRv6 recognition logits");
   }
-  const auto steps = verify_targets(targets, ctc.size(0)) + 1;
+  const auto steps = verify_targets(targets, ctc.size(0), ctc_classes) + 1;
   if (nrtr.size(1) != steps) throw InvalidArgument("PP-OCRv6 NRTR length mismatch");
   const auto input_lengths = torch::full({ctc.size(0)}, kSteps, torch::kInt64);
   const auto ctc_loss = torch::ctc_loss(
@@ -346,6 +503,20 @@ RecognitionLoss ppocrv6_tiny_rec_loss(const RecognitionTrainingOutput& output,
   const auto nrtr_loss = (-0.9 * chosen - (0.1 / (nrtr.size(2) - 1)) * other)
                              .masked_select(labels != 0).mean();
   return {ctc_loss + nrtr_loss, ctc_loss, nrtr_loss};
+}
+
+}  // namespace
+
+RecognitionLoss ppocrv6_tiny_rec_loss(const RecognitionTrainingOutput& output,
+                                     const RecognitionTargets& targets) {
+  return recognition_loss(output, targets, ppocrv6_tiny_rec_classes, ppocrv6_tiny_nrtr_classes,
+                          ppocrv6_tiny_paddle_3_7_nrtr_classes);
+}
+
+RecognitionLoss ppocrv6_small_rec_loss(const RecognitionTrainingOutput& output,
+                                      const RecognitionTargets& targets) {
+  return recognition_loss(output, targets, ppocrv6_small_rec_classes, ppocrv6_small_nrtr_classes,
+                          ppocrv6_small_nrtr_classes);
 }
 
 }  // namespace jyppx::liuding::models::ocr

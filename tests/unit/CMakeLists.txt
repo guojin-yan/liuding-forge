@@ -1096,6 +1096,8 @@ if(TARGET jyppx::liuding::models_ocr)
         COMMAND jyppx_test_ppocrv6_tiny_rec --gtest_filter=PpOcrTiny.RejectsUnpinnedAssets)
     add_test(NAME PpOcrTinyRecognitionTraining
         COMMAND jyppx_test_ppocrv6_tiny_rec --gtest_filter=PpOcrTiny.RecognitionTraining)
+    add_test(NAME PpOcrSmallRecognitionTraining
+        COMMAND jyppx_test_ppocrv6_tiny_rec --gtest_filter=PpOcrSmall.RecognitionTraining)
     add_test(NAME PpOcrTinyPaddleNrtrTraining
         COMMAND jyppx_test_ppocrv6_tiny_rec --gtest_filter=PpOcrTiny.PaddleNrtrTraining)
     if(JYPPX_LIUDING_OCR_OPENCV)

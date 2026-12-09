@@ -15,6 +15,23 @@ inline constexpr std::size_t ppocrv6_tiny_rec_training_weights_bytes = 71528759;
 inline constexpr std::string_view ppocrv6_tiny_rec_training_weights_sha256 =
     "960cb4aa5276e3ac235b7f671fb8c9a7c1c1423617da0f96da66a33d0ed53f84";
 inline constexpr std::int64_t ppocrv6_tiny_max_label_tokens = 25;
+inline constexpr std::string_view ppocrv6_small_rec_name = "ppocrv6_small_rec";
+inline constexpr std::int64_t ppocrv6_small_rec_classes = 18710;
+inline constexpr std::int64_t ppocrv6_small_nrtr_classes = 18714;
+inline constexpr std::size_t ppocrv6_small_rec_training_weights_bytes = 124912348;
+inline constexpr std::string_view ppocrv6_small_rec_training_weights_sha256 =
+    "25c9bd54b0e5900916e8bb6ada938abeffb1eac1baedac0ca54a45b1c9310825";
+
+/** @brief Pinned PaddleOCR v3.7.0 small recognition dictionary. */
+class PpOcrV6SmallDictionary final {
+ public:
+  explicit PpOcrV6SmallDictionary(std::span<const std::byte> dictionary);
+  std::vector<RecognizedText> decode(const Tensor& probabilities) const;
+  std::vector<std::int64_t> encode(std::string_view text) const;
+
+ private:
+  std::vector<std::string> tokens_;
+};
 
 struct RecognitionTargets {
   Tensor ctc;      ///< CPU int64 [B,L], blank zero is reserved for padding.
@@ -25,10 +42,12 @@ struct RecognitionTargets {
 /** @brief Encodes a batch of text lines using the fixed OCR dictionary. */
 RecognitionTargets encode_recognition_targets(
     const PpOcrV6TinyDictionary& dictionary, std::span<const std::string> texts);
+RecognitionTargets encode_recognition_targets(
+    const PpOcrV6SmallDictionary& dictionary, std::span<const std::string> texts);
 
 struct RecognitionTrainingOutput {
-  Tensor ctc_logits;   ///< [B,40,6906] during training.
-  Tensor nrtr_logits;  ///< [B,1+max(lengths),6909 or 6910] during training.
+  Tensor ctc_logits;   ///< [B,40,CTC classes] during training.
+  Tensor nrtr_logits;  ///< [B,1+max(lengths),NRTR classes] during training.
 };
 
 struct RecognitionLoss {
@@ -68,9 +87,29 @@ class PpOcrV6TinyRecTrainingImpl final : public torch::nn::Module {
 };
 TORCH_MODULE(PpOcrV6TinyRecTraining);
 
+/** @brief PP-OCRv6 small PPLCNetV4, LightSVTR CTC, and NRTR training graph. */
+class PpOcrV6SmallRecTrainingImpl final : public torch::nn::Module {
+ public:
+  PpOcrV6SmallRecTrainingImpl();
+  /** @brief Copies parameters and buffers from the pinned Paddle training asset. */
+  explicit PpOcrV6SmallRecTrainingImpl(std::span<const std::byte> paddle_weights);
+  ~PpOcrV6SmallRecTrainingImpl() override;
+  RecognitionTrainingOutput forward(const Tensor& images,
+                                    const RecognitionTargets& targets);
+  /** @brief CTC probabilities in evaluation mode, for 48-pixel-high lines. */
+  Tensor recognize(const Tensor& images);
+
+ private:
+  struct Impl;
+  std::unique_ptr<Impl> impl_;
+};
+TORCH_MODULE(PpOcrV6SmallRecTraining);
+
 /** @brief Unnormalized-per-label CTC batch mean plus smoothed NRTR token mean. */
 RecognitionLoss ppocrv6_tiny_rec_loss(const RecognitionTrainingOutput& output,
                                      const RecognitionTargets& targets);
+RecognitionLoss ppocrv6_small_rec_loss(const RecognitionTrainingOutput& output,
+                                      const RecognitionTargets& targets);
 
 }  // namespace jyppx::liuding::models::ocr
 #endif  // JYPPX_LIUDING_VISION_MODELS_OCR_REC_TRAINING_HPP

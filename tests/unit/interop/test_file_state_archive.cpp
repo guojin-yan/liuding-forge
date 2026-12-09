@@ -113,6 +113,29 @@ TEST_F(FileStateArchiveTest, ReopensEmbeddedManifestAndValidatesAllDigests) {
   EXPECT_TRUE(std::equal(digest.begin(), digest.end(), encoded.end() - 32U));
 }
 
+TEST_F(FileStateArchiveTest, StagesOwnedPayloadWithoutCopyingItsBuffer) {
+  auto participant = state();
+  participant.fields.front().max_bytes = 3;
+  FileStateArchive archive(path_);
+  archive.begin({participant});
+  std::vector<std::byte> contents{std::byte{1}, std::byte{2}, std::byte{3}};
+  const auto* allocation = contents.data();
+  EXPECT_THROW(archive.write_owned_blob("test.state", "unknown", std::move(contents)),
+               jyppx::liuding::SerializationError);
+  EXPECT_EQ(contents.data(), allocation);
+  EXPECT_THROW(archive.write_owned_blob("test.state", "payload", std::vector<std::byte>(4)),
+               jyppx::liuding::ResourceExhausted);
+  archive.write_owned_blob("test.state", "payload", std::move(contents));
+  EXPECT_THROW(archive.write_owned_blob("test.state", "payload", {}),
+               jyppx::liuding::SerializationError);
+  archive.commit();
+  EXPECT_EQ(archive.reader_for("test.state").read_blob("payload", 3).data(), allocation);
+  const FileStateArchive reopened(path_);
+  const auto bytes = reopened.reader_for("test.state").read_blob("payload", 3);
+  const std::array expected{std::byte{1}, std::byte{2}, std::byte{3}};
+  EXPECT_TRUE(std::ranges::equal(bytes, expected));
+}
+
 TEST_F(FileStateArchiveTest, CanonicalWireBytesSpanParticipantsAndEmptyFields) {
   auto first = state();
   first.participant_id = "a.state";

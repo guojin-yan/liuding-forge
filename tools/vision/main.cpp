@@ -394,6 +394,16 @@ int Run(const std::vector<std::string>& argv) {
                       {"requires_external_proposals", false}, {"end_to_end", true},
                       {"native_training", true}, {"pretrained_weights", true},
                       {"reference_qualified", false}, {"quality_qualified", false}});
+    values.push_back({{"architecture", "ppocrv6_small_rec"}, {"task", "ocr"},
+                      {"variant", "small"}, {"component", "models_ocr"},
+                      {"revision", "native-ppocrv6-small-rec-training/v1"},
+                      {"input_divisor", 1}, {"fixed_input_size", {48, 0}},
+                      {"minimum_input_size", 32},
+                      {"output_contract", "text_line_ctc_and_nrtr_training"},
+                      {"commands", {"ocr-train", "ocr-val"}},
+                      {"requires_external_proposals", false}, {"end_to_end", false},
+                      {"native_training", true}, {"pretrained_weights", true},
+                      {"reference_qualified", false}, {"quality_qualified", false}});
 #endif
     Emit(values.dump(2), output);
     return 0;

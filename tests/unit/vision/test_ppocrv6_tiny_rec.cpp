@@ -72,6 +72,41 @@ TEST(PpOcrTiny, RejectsUnpinnedAssets) {
   EXPECT_THROW(PpOcrV6TinyDetImpl{empty}, CompatibilityError);
   EXPECT_THROW(PpOcrV6SmallDetImpl{empty}, CompatibilityError);
   EXPECT_THROW(PpOcrV6TinyDictionary{empty}, CompatibilityError);
+  EXPECT_THROW(PpOcrV6SmallRecTrainingImpl{empty}, CompatibilityError);
+  EXPECT_THROW(PpOcrV6SmallDictionary{empty}, CompatibilityError);
+}
+
+TEST(PpOcrSmall, RecognitionTraining) {
+  at::set_num_threads(1);
+  torch::manual_seed(72);
+  PpOcrV6SmallRecTraining model;
+  const auto images = torch::rand({2, 3, 48, 64}, torch::kFloat32);
+  const RecognitionTargets targets{
+      torch::tensor({{18709, 18709}, {3, 0}}, torch::kInt64),
+      torch::tensor({{2, 18712, 18712, 3}, {2, 6, 3, 0}}, torch::kInt64),
+      torch::tensor({2, 1}, torch::kInt64)};
+  const auto output = model->forward(images, targets);
+  EXPECT_EQ(output.ctc_logits.sizes().vec(), (std::vector<std::int64_t>{2, 40, 18710}));
+  EXPECT_EQ(output.nrtr_logits.sizes().vec(), (std::vector<std::int64_t>{2, 3, 18714}));
+  EXPECT_THROW(ppocrv6_tiny_rec_loss(output, targets), InvalidArgument);
+  const auto loss = ppocrv6_small_rec_loss(output, targets);
+  ASSERT_TRUE(loss.total.isfinite().item<bool>());
+  loss.total.backward();
+  const auto parameters = model->named_parameters();
+  auto optimizer = torch::optim::SGD(model->parameters(), torch::optim::SGDOptions(1e-3));
+  for (const auto* key : {"stem1.conv.weight", "ctc_block0.qkv.weight",
+                          "ctc2.weight", "nrtr_word.weight"}) {
+    ASSERT_TRUE(parameters[key].grad().isfinite().all().item<bool>()) << key;
+    EXPECT_GT(parameters[key].grad().abs().max().item<float>(), 0.F) << key;
+  }
+  const auto initial = parameters["ctc2.bias"].detach().clone();
+  optimizer.step();
+  EXPECT_FALSE(torch::equal(parameters["ctc2.bias"], initial));
+  model->eval();
+  const torch::NoGradGuard no_grad;
+  const auto probabilities = model->recognize(images);
+  EXPECT_EQ(probabilities.sizes().vec(), (std::vector<std::int64_t>{2, 8, 18710}));
+  EXPECT_TRUE(torch::allclose(probabilities.sum(-1), torch::ones({2, 8})));
 }
 
 TEST(PpOcrTiny, RecognitionTraining) {

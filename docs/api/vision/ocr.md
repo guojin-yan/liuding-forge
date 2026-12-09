@@ -77,7 +77,7 @@ liuding-forge-vision ocr-eval --manifest pages.json --det-weights det/inference.
 
 ## 训练、续训与评估
 
-识别使用 `PpOcrV6TinyRecTraining` 的 CTC 和 NRTR 两项监督。检测使用 `PpOcrV6TinyDetTraining` 或 `PpOcrV6SmallDetTraining` 的 DB 主头与三个辅助头，两者共用 `ppocrv6_det_loss`。命令行支持从随机初态训练 FP32 Adam，使用固定尺寸和按 seed/epoch 洗牌。官方数据增强和完整训练配方仍需单独验证。
+识别使用 `PpOcrV6TinyRecTraining` 或 `PpOcrV6SmallRecTraining` 的 CTC 和 NRTR 两项监督。检测使用 `PpOcrV6TinyDetTraining` 或 `PpOcrV6SmallDetTraining` 的 DB 主头与三个辅助头，两者共用 `ppocrv6_det_loss`。命令行支持从随机初态训练 FP32 Adam，使用固定尺寸和按 seed/epoch 洗牌。官方数据增强和完整训练配方仍需单独验证。
 
 small 检测训练在 `"task":"det"` 的配方中指定 `"det_model":"ppocrv6_small_det"`。small 配方可使用 PaddleOCR v3.7.0 的 Adam 耦合 L2 系数 `1e-5` 和 EMA 衰减上限 `0.9997`。`ocr-train --resume` 要求配方、模型和训练图像身份一致。独立检测评估使用相同模型标识，可加载 small 检查点或固定部署权重，small DB 框阈值为 `0.45`。从随机初态训练 small 时使用 `ocr-train`，续训使用原生检查点。 [官方 small 训练配方](https://github.com/PaddlePaddle/PaddleOCR/blob/b03f46425e8ff4442b268ce449e3eef758146cd4/configs/det/PP-OCRv6/PP-OCRv6_small_det.yml)
 
@@ -103,17 +103,28 @@ Windows/W7900 上用 256 张 COCO-Text 派生页进行 FP32 随机初始化训�
 
 检测和识别默认使用固定 `learning_rate`。设定 `"lr_schedule":"paddle_cosine"` 可启用 PaddleOCR v3.7.0 的线性预热与余弦调度。可选 `warmup_epochs` 为不超过 `epochs` 的非负整数，默认 0。使用预热时首步学习率为 0，随后线性增长，预热后的第一步使用基础学习率。余弦周期按完整计划更新数计算，每轮包含最后一个不足批大小的批次。续训按保存的下一次更新编号计算学习率，启用的调度及预热设置参与恢复身份。调度训练报告含 `last_learning_rate`。 [PaddleOCR 固定调度源码](https://github.com/PaddlePaddle/PaddleOCR/blob/b03f46425e8ff4442b268ce449e3eef758146cd4/ppocr/optimizer/learning_rate.py)
 
-可从 [tiny 检测配方](../../../recipes/vision/suite/ppocrv6-tiny-det.json)、[small 检测配方](../../../recipes/vision/suite/ppocrv6-small-det.json) 或 [tiny 识别配方](../../../recipes/vision/suite/ppocrv6-tiny-rec.json) 开始。`manifest` 与 `dictionary` 相对配方解析。
+配方中的 `manifest` 和 `dictionary` 相对配方文件解析。 [tiny 检测配方](../../../recipes/vision/suite/ppocrv6-tiny-det.json) · [small 检测配方](../../../recipes/vision/suite/ppocrv6-small-det.json) · [tiny 识别配方](../../../recipes/vision/suite/ppocrv6-tiny-rec.json) · [small 识别配方](../../../recipes/vision/suite/ppocrv6-small-rec.json)
 
 ```json
 {"schema_version":1,"task":"rec","nrtr_mode":"paddle_3_7","manifest":"lines.json","dictionary":"ppocrv6_tiny_dict.txt","device":"cpu","height":48,"width":320,"batch":2,"epochs":10,"seed":42,"learning_rate":0.001}
 ```
 
-识别模板的 `"nrtr_mode":"paddle_3_7"` 使用 6910 类 NRTR、无偏置的内存投影和返回零的 padding 嵌入。已有配方的 `"paddle"` 继续用原 6909 类布局，省略字段或显式使用 `"legacy"` 则选原带偏置的 6909 类布局。续训要求模式一致。`ocr-val` 和整图推理从识别检查点读取模式。直接使用 C++ 时，训练模型构造函数接收模式枚举、固定权重的完整字节，或无参选择 `legacy`。
+tiny 识别模板的 `"nrtr_mode":"paddle_3_7"` 使用 6910 类 NRTR、无偏置的内存投影和返回零的 padding 嵌入。已有配方的 `"paddle"` 继续用原 6909 类布局，省略字段或显式使用 `"legacy"` 则选原带偏置的 6909 类布局。续训要求模式一致。`ocr-val` 和整图推理从 tiny 识别检查点读取模式。直接使用 C++ 时，tiny 训练模型构造函数接收模式枚举、固定权重的完整字节，或无参选择 `legacy`。
 
 检测和识别配方均可通过 `l2` 为 Adam 设置全局耦合 L2。PaddleOCR v3.7.0 tiny 配方的系数为检测 `1e-6`、识别 `3e-5`。检测 stem BatchNorm 的权重和偏置豁免全局系数。识别配方的 `ctc_hidden_l2` 对应 `ctc1`、`ctc_l2` 对应 `ctc2`，两项都作用于对应投影的权重和偏置，官方系数均为 `1e-5`。非零专用系数覆盖全局系数，省略或设为零时对应投影沿用全局系数。各字段均须为有限非负数，省略和显式设为零使用同一续训身份。非零系数须在续训时保持一致。检测配方拒绝这两个识别专用字段。 [官方检测配方](https://github.com/PaddlePaddle/PaddleOCR/blob/b03f46425e8ff4442b268ce449e3eef758146cd4/configs/det/PP-OCRv6/PP-OCRv6_tiny_det.yml) · [官方识别配方](https://github.com/PaddlePaddle/PaddleOCR/blob/b03f46425e8ff4442b268ce449e3eef758146cd4/configs/rec/PP-OCRv6/PP-OCRv6_tiny_rec.yml)
 
-`ocr-train --init-weights PP-OCRv6_tiny_rec_pretrained.pdparams` 在 `paddle_3_7` 配方下加载固定官方识别训练权重后新建 Adam，适用于微调。该文件为 71,528,759 字节，SHA-256 为 `960cb4aa5276e3ac235b7f671fb8c9a7c1c1423617da0f96da66a33d0ed53f84`。C++ 校验完整文件后加载张量；恢复时使用 `--resume`，只需已生成的检查点和同一配方。训练初始化当前覆盖此识别资产。 [官方发布页](https://github.com/PaddlePaddle/PaddleOCR/blob/b03f46425e8ff4442b268ce449e3eef758146cd4/docs/version3.x/module_usage/text_recognition.md) · [训练权重](https://paddle-model-ecology.bj.bcebos.com/paddlex/official_pretrained_model/PP-OCRv6_tiny_rec_pretrained.pdparams)
+`ocr-train --init-weights PP-OCRv6_tiny_rec_pretrained.pdparams` 在 `paddle_3_7` 配方下加载固定官方识别训练权重后新建 Adam，适用于微调。该文件为 71,528,759 字节，SHA-256 为 `960cb4aa5276e3ac235b7f671fb8c9a7c1c1423617da0f96da66a33d0ed53f84`。C++ 校验完整文件后加载张量。恢复时使用 `--resume`，只需已生成的检查点和同一配方。 [官方发布页](https://github.com/PaddlePaddle/PaddleOCR/blob/b03f46425e8ff4442b268ce449e3eef758146cd4/docs/version3.x/module_usage/text_recognition.md) · [tiny 训练权重](https://paddle-model-ecology.bj.bcebos.com/paddlex/official_pretrained_model/PP-OCRv6_tiny_rec_pretrained.pdparams)
+
+small 识别配方用 `"task":"rec"` 与 `"rec_model":"ppocrv6_small_rec"`。其 PPLCNetV4 主干连接 LightSVTR 单投影 CTC 分支和四层 NRTR 解码器，分别输出 18,710 和 18,714 类。配方默认选 `paddle_3_7`，支持全局 `l2` 和唯一 CTC 投影的 `ctc_l2`。设全局 L2 时，五个 stem BatchNorm 层的权重和偏置仍为零衰减。small 的模型标识参与恢复与验证。公开 CLI 入口为 `ocr-train` 和 `ocr-val`。 [官方 small 识别配方](https://github.com/PaddlePaddle/PaddleOCR/blob/b03f46425e8ff4442b268ce449e3eef758146cd4/configs/rec/PP-OCRv6/PP-OCRv6_small_rec.yml)
+
+small 字典 `ppocrv6_dict.txt` 的原始 18,708 个条目按文件顺序，CTC 索引 0 为 blank，末尾追加 ASCII 空格。字典 SHA-256 为 `b5f2bfe2bdd9448429e3e82b51c789775d9b42f2403d082b00662eb77e401c5d`。固定训练权重为 124,912,348 字节，SHA-256 为 `25c9bd54b0e5900916e8bb6ada938abeffb1eac1baedac0ca54a45b1c9310825`。导入逐字段覆盖 422 个浮点状态并保留 58 个为零的原生 BN 计数器。PaddleOCR 固定源码和 small 模型卡使用 Apache-2.0。 [官方字典](https://github.com/PaddlePaddle/PaddleOCR/blob/b03f46425e8ff4442b268ce449e3eef758146cd4/ppocr/utils/dict/ppocrv6_dict.txt) · [small 训练权重](https://paddle-model-ecology.bj.bcebos.com/paddlex/official_pretrained_model/PP-OCRv6_small_rec_pretrained.pdparams) · [small 模型卡](https://huggingface.co/PaddlePaddle/PP-OCRv6_small_rec/tree/bd619643acac4b9650c040234da8d944476ee3f1)
+
+```powershell
+liuding-forge-vision ocr-train --recipe small-rec-train.json --init-weights PP-OCRv6_small_rec_pretrained.pdparams --checkpoint pause.checkpoint --steps 20
+liuding-forge-vision ocr-train --recipe small-rec-train.json --resume pause.checkpoint --checkpoint last.checkpoint
+liuding-forge-vision ocr-val --recipe small-rec-validation.json --checkpoint last.checkpoint --output metrics.json
+liuding-forge-vision ocr-val --recipe small-rec-validation.json --weights PP-OCRv6_small_rec_pretrained.pdparams --output baseline.json
+```
 
 识别清单使用 `[{"image":"line.png","text":"OCR 文本"}]`。行标签支持固定字典内的字符，最多 25 个，且须能在 40 个 CTC 时间步内对齐。检测配方设 `task` 为 `det`，省略 `dictionary`，画布宽高为 64 到 4000 内的 32 倍数。检测清单使用 `[{"image":"page.png","boxes":[{"quad":[[12,8],[90,8],[90,28],[12,28]],"ignore":false}]}]`，四边形沿边界顺序排列，坐标属于解码后的原图。两种清单的图片路径均相对清单解析。
 
@@ -126,7 +137,7 @@ liuding-forge-vision ocr-val --recipe validation.json --checkpoint last.checkpoi
 liuding-forge-vision ocr-val --recipe validation.json --weights PP-OCRv6_tiny_rec_pretrained.pdparams --output baseline.json
 ```
 
-分段训练在命令成功结束时原子发布 checkpoint。续训要求配方、标注、图像内容和设备身份一致，恢复模型及缓冲区、Adam、进程 RNG 和更新游标。训练内核受后端确定性约束。验证使用单独清单，可用 `--weights inference.pdiparams` 评估对应任务的固定官方部署权重。识别验证也接受固定 `.pdparams` 训练权重，以评估模式运行 CTC 并核验完整文件身份。识别输出字典字符的 CER 与整行精确匹配率，检测按四边形 IoU 大于 0.5 作一次匹配并报告 precision、recall、Hmean。忽略区域覆盖超过预测框面积一半时剔除该预测。该评估口径需与具体数据集的官方评估器分别报告。
+分段训练在命令成功结束时原子发布 checkpoint。续训要求配方、标注、图像内容和设备身份一致，恢复模型及缓冲区、Adam、进程 RNG 和更新游标。训练内核受后端确定性约束。验证使用单独清单，tiny 识别和两种检测模型可用 `--weights inference.pdiparams` 评估对应的固定部署权重。tiny 和 small 识别验证均接受各自的固定 `.pdparams` 训练权重，以评估模式运行 CTC 并核验完整文件身份。识别输出字典字符的 CER 与整行精确匹配率，检测按四边形 IoU 大于 0.5 作一次匹配并报告 precision、recall、Hmean。忽略区域覆盖超过预测框面积一半时剔除该预测。该评估口径需与具体数据集的官方评估器分别报告。
 
 评估识别微调时，在同一份独立留出清单上分别使用初始化权重和训练检查点运行 `ocr-val`。与 PaddleOCR 训练图对照时，固定预处理张量、两类目标标签、批次顺序（包括尾批）、Adam 正则分组和每步学习率。使用各框架自己的 dropout 随机数时，记录设备和随机种子。比较精确转写时保留空格，并注明 PaddleOCR 的 `RecMetric` 默认忽略空格。 [PaddleOCR 固定评估器](https://github.com/PaddlePaddle/PaddleOCR/blob/b03f46425e8ff4442b268ce449e3eef758146cd4/ppocr/metrics/rec_metric.py)
 
