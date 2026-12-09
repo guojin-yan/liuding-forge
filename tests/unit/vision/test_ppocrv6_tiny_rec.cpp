@@ -7,6 +7,7 @@
 #include <jyppx/liuding/foundation/error.hpp>
 #include <jyppx/liuding/foundation/random.hpp>
 #include <jyppx/liuding/vision/models/ocr/det_training.hpp>
+#include <jyppx/liuding/vision/models/ocr/ppocrv6_small_det.hpp>
 #include <jyppx/liuding/vision/models/ocr/ppocrv6_tiny_det.hpp>
 #include <jyppx/liuding/vision/models/ocr/ppocrv6_tiny_rec.hpp>
 #include <jyppx/liuding/vision/models/ocr/rec_training.hpp>
@@ -69,6 +70,7 @@ TEST(PpOcrTiny, RejectsUnpinnedAssets) {
   EXPECT_THROW(PpOcrV6TinyRecTrainingImpl{empty}, CompatibilityError);
   EXPECT_THROW(PpOcrV6TinyRecImpl{empty}, CompatibilityError);
   EXPECT_THROW(PpOcrV6TinyDetImpl{empty}, CompatibilityError);
+  EXPECT_THROW(PpOcrV6SmallDetImpl{empty}, CompatibilityError);
   EXPECT_THROW(PpOcrV6TinyDictionary{empty}, CompatibilityError);
 }
 
@@ -317,15 +319,15 @@ std::string source_key(const std::string& key) {
   throw std::runtime_error("Unknown OCR state field");
 }
 
-TEST(PpOcrTiny, DetectorReference) {
-  const auto directory = std::filesystem::current_path();
+template<class Detector>
+void verify_detector_reference(const std::filesystem::path& directory) {
   const auto weights = read(directory / "detector.pdiparams");
   const auto state_bytes = read(directory / "detector_state.safetensors");
   const auto fixture = read(directory / "detector_forward.safetensors");
   const interop::SafeTensorsView state(state_bytes), outputs(fixture);
   at::set_num_threads(1);
   torch::NoGradGuard guard;
-  PpOcrV6TinyDet model(weights);
+  Detector model(weights);
   ASSERT_EQ(model->named_parameters().size(), 162);
   ASSERT_TRUE(model->named_buffers().is_empty());
   ASSERT_EQ(state.directory().tensors.size(), 162);
@@ -340,14 +342,24 @@ TEST(PpOcrTiny, DetectorReference) {
     const auto suffix = std::to_string(height);
     const auto images = reference(outputs, "input_" + suffix, {2, 3, height, width});
     const auto expected = reference(outputs, "output_" + suffix, {2, 1, height, width});
-    const auto actual = model->forward(images);
+    const Tensor actual = model->forward(images);
     ASSERT_EQ(actual.sizes(), expected.sizes());
     const auto max_error = (actual - expected).abs().max().item<double>();
-    RecordProperty("detector_max_abs_" + suffix, max_error);
+    std::ostringstream measured;
+    measured << max_error;
+    ::testing::Test::RecordProperty("detector_max_abs_" + suffix, measured.str());
     EXPECT_TRUE(torch::allclose(actual, expected, 2e-4, 2e-5)) << max_error;
     EXPECT_TRUE(torch::equal(actual > 0.2, expected > 0.2));
   }
   EXPECT_THROW(model->forward(torch::zeros({1, 3, 48, 64})), InvalidArgument);
+}
+
+TEST(PpOcrTiny, DetectorReference) {
+  verify_detector_reference<PpOcrV6TinyDet>(std::filesystem::current_path());
+}
+
+TEST(PpOcrSmall, DetectorReference) {
+  verify_detector_reference<PpOcrV6SmallDet>(std::filesystem::current_path());
 }
 
 TEST(PpOcrTiny, TrainingLossReference) {

@@ -705,19 +705,26 @@ o::PpOcrV6TinyPipeline load_pipeline(
     const fs::path& detector_weights, const fs::path& detector_checkpoint,
     const fs::path& recognizer_weights, const fs::path& recognizer_checkpoint,
     const fs::path& dictionary, const std::string& device_name,
-    bool split_words = false, bool paddle_short_side = false) {
+    bool split_words, bool paddle_short_side, bool small_detector) {
   const Device device(device_name);
   if (!device.is_cpu() && !device.is_cuda())
     throw j::InvalidArgument("OCR device must be CPU or CUDA/HIP");
   configure_cpu_inference(device);
-  auto detector = load_detector(detector_weights, detector_checkpoint, device);
-  auto recognizer =
-      load_recognizer(recognizer_weights, recognizer_checkpoint, device);
-  const auto chars = read(dictionary, kMetadataBytes);
   o::OcrOptions options;
   if (split_words) options.granularity = o::OcrOutputGranularity::word;
   if (paddle_short_side)
     options.detection_resize = o::OcrDetectionResize::paddle_short_side;
+  if (small_detector) {
+    o::PpOcrV6SmallDet detector(bytes(read(detector_weights, kImageBytes)));
+    auto recognizer = load_recognizer(recognizer_weights, recognizer_checkpoint, device);
+    const auto chars = read(dictionary, kMetadataBytes);
+    options.box_threshold = 0.45;
+    return o::PpOcrV6TinyPipeline(std::move(detector), std::move(recognizer),
+                                  bytes(chars), device, options);
+  }
+  auto detector = load_detector(detector_weights, detector_checkpoint, device);
+  auto recognizer = load_recognizer(recognizer_weights, recognizer_checkpoint, device);
+  const auto chars = read(dictionary, kMetadataBytes);
   return o::PpOcrV6TinyPipeline(std::move(detector), std::move(recognizer),
                                 bytes(chars), device, options);
 }
@@ -823,11 +830,11 @@ Json predict(const fs::path& source, const fs::path& detector_weights,
              const fs::path& recognizer_weights,
              const fs::path& recognizer_checkpoint, const fs::path& dictionary,
              const std::string& device_name, bool split_words,
-             bool paddle_short_side) {
+             bool paddle_short_side, bool small_detector) {
   auto pipeline = load_pipeline(detector_weights, detector_checkpoint,
                                 recognizer_weights, recognizer_checkpoint,
                                 dictionary, device_name, split_words,
-                                paddle_short_side);
+                                paddle_short_side, small_detector);
   auto lines = Json::array();
   for (const auto& line :
        pipeline.recognize(image(read(source, kImageBytes)))) {
@@ -842,6 +849,7 @@ Json predict(const fs::path& source, const fs::path& detector_weights,
   Json result{{"schema_version", 1}, {"lines", std::move(lines)}};
   if (split_words) result["granularity"] = "word";
   if (paddle_short_side) result["det_resize"] = "paddle-short-side";
+  if (small_detector) result["det_model"] = "ppocrv6_small_det";
   return result;
 }
 
@@ -850,12 +858,12 @@ Json evaluate_pages(
     const fs::path& detector_checkpoint, const fs::path& recognizer_weights,
     const fs::path& recognizer_checkpoint, const fs::path& dictionary,
     const std::string& device, const fs::path& output, bool split_words,
-    bool paddle_short_side) {
+    bool paddle_short_side, bool small_detector) {
   const auto data = load_dataset(manifest, ManifestKind::pages, output);
   auto pipeline = load_pipeline(detector_weights, detector_checkpoint,
                                 recognizer_weights, recognizer_checkpoint,
                                 dictionary, device, split_words,
-                                paddle_short_side);
+                                paddle_short_side, small_detector);
   DetectionMetrics metrics;
   std::uint64_t exact = 0;
   for (const auto& page : data.entries) {
@@ -877,6 +885,7 @@ Json evaluate_pages(
           {"transcription_exact_match_on_localized", ratio(exact, metrics.matched)}};
   if (split_words) result["granularity"] = "word";
   if (paddle_short_side) result["det_resize"] = "paddle-short-side";
+  if (small_detector) result["det_model"] = "ppocrv6_small_det";
   return result;
 }
 

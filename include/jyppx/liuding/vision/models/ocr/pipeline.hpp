@@ -5,6 +5,7 @@
 #ifndef JYPPX_LIUDING_VISION_MODELS_OCR_PIPELINE_HPP
 #define JYPPX_LIUDING_VISION_MODELS_OCR_PIPELINE_HPP
 
+#include <jyppx/liuding/vision/models/ocr/ppocrv6_small_det.hpp>
 #include <jyppx/liuding/vision/models/ocr/ppocrv6_tiny_det.hpp>
 #include <jyppx/liuding/vision/models/ocr/ppocrv6_tiny_rec.hpp>
 #include <jyppx/liuding/vision/models/ocr/det_training.hpp>
@@ -93,13 +94,23 @@ class PpOcrV6TinyPipeline final {
                      const Device& device = Device(torch::kCPU),
                      const OcrOptions& options = {});
 
+  /** @brief Runs the small deployment detector with a tiny recognizer. */
+  PpOcrV6TinyPipeline(PpOcrV6SmallDet detector, OcrRecognizer recognizer,
+                     std::span<const std::byte> dictionary, const Device& device,
+                     const OcrOptions& options);
+
   /** @brief Returns text in reading order, optionally split at recognized word boundaries. */
   std::vector<OcrLine> recognize(const Tensor& rgb_image);
 
  private:
+  using DetectorModel = std::variant<PpOcrV6TinyDet, PpOcrV6TinyDetTraining, PpOcrV6SmallDet>;
+  PpOcrV6TinyPipeline(const Device& device, const OcrOptions& options,
+                     DetectorModel detector, OcrRecognizer recognizer,
+                     std::span<const std::byte> dictionary);
+
   OcrOptions options_;
   Device device_;
-  OcrDetector detector_;
+  DetectorModel detector_;
   OcrRecognizer recognizer_;
   PpOcrV6TinyDictionary dictionary_;
 };

@@ -269,10 +269,10 @@ int Run(const std::vector<std::string>& argv) {
 #ifdef JYPPX_VISION_CLI_OCR
            "  ocr --source image.jpg --dictionary dict.txt --det-weights det.pdiparams "
            "--rec-weights rec.pdiparams|rec.pdparams [--device cpu --granularity line|word "
-           "--det-resize long-side|paddle-short-side --output result.json]\n"
+           "--det-model ppocrv6_tiny_det|ppocrv6_small_det --det-resize long-side|paddle-short-side --output result.json]\n"
            "  ocr-eval --manifest pages.json --dictionary dict.txt --det-weights det.pdiparams "
            "--rec-weights rec.pdiparams|rec.pdparams [--device cpu --granularity line|word "
-           "--det-resize long-side|paddle-short-side --output metrics.json]\n"
+           "--det-model ppocrv6_tiny_det|ppocrv6_small_det --det-resize long-side|paddle-short-side --output metrics.json]\n"
            "  ocr-train --recipe ocr.json --checkpoint last.checkpoint "
            "[--resume previous.checkpoint | --init-weights recognition.pdparams] "
            "[--steps N --output metrics.json]\n"
@@ -295,6 +295,7 @@ int Run(const std::vector<std::string>& argv) {
     const auto device = args.take("device", "cpu");
     const auto granularity = args.take("granularity", "line");
     const auto det_resize = args.take("det-resize", "long-side");
+    const auto det_model = args.take("det-model", "ppocrv6_tiny_det");
     const auto output = args.take("output");
     args.check();
     if (granularity != "line" && granularity != "word") {
@@ -304,6 +305,11 @@ int Run(const std::vector<std::string>& argv) {
     if (det_resize != "long-side" && det_resize != "paddle-short-side")
       throw j::InvalidArgument("OCR det-resize must be long-side or paddle-short-side");
     const bool paddle_short_side = det_resize == "paddle-short-side";
+    if (det_model != "ppocrv6_tiny_det" && det_model != "ppocrv6_small_det")
+      throw j::InvalidArgument("Unknown OCR detector model");
+    const bool small_detector = det_model == "ppocrv6_small_det";
+    if (small_detector && !detector_checkpoint.empty())
+      throw j::InvalidArgument("PP-OCRv6 small detector requires deployment weights");
     if (detector_weights.empty() == detector_checkpoint.empty() ||
         recognizer_weights.empty() == recognizer_checkpoint.empty()) {
       throw j::InvalidArgument("Select exactly one weights file or checkpoint for each OCR network");
@@ -315,10 +321,10 @@ int Run(const std::vector<std::string>& argv) {
         ? vision_ocr_cli::evaluate_pages(source, detector_weights, detector_checkpoint,
                                          recognizer_weights, recognizer_checkpoint,
                                          dictionary, device, Path(output), split_words,
-                                         paddle_short_side)
+                                         paddle_short_side, small_detector)
         : vision_ocr_cli::predict(source, detector_weights, detector_checkpoint,
                                    recognizer_weights, recognizer_checkpoint, dictionary, device,
-                                   split_words, paddle_short_side);
+                                   split_words, paddle_short_side, small_detector);
     Emit(result.dump(2), output);
     return 0;
   }
@@ -379,6 +385,16 @@ int Run(const std::vector<std::string>& argv) {
                       {"commands", {"ocr", "ocr-train", "ocr-val", "ocr-eval"}},
                       {"requires_external_proposals", false}, {"end_to_end", true},
                       {"native_training", true}, {"pretrained_weights", true},
+                      {"reference_qualified", false}, {"quality_qualified", false}});
+    values.push_back({{"architecture", "ppocrv6_small_det"}, {"task", "ocr"},
+                      {"variant", "small"}, {"component", "models_ocr"},
+                      {"revision", "native-ppocrv6-small-det/v1"},
+                      {"input_divisor", 1}, {"fixed_input_size", {0, 0}},
+                      {"minimum_input_size", 1},
+                      {"output_contract", "original_image_quadrilaterals_and_utf8_text"},
+                      {"commands", {"ocr", "ocr-eval"}},
+                      {"requires_external_proposals", false}, {"end_to_end", true},
+                      {"native_training", false}, {"pretrained_weights", true},
                       {"reference_qualified", false}, {"quality_qualified", false}});
 #endif
     Emit(values.dump(2), output);

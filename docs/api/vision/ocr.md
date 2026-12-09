@@ -1,4 +1,4 @@
-# PP-OCRv6 tiny
+# PP-OCRv6
 
 `JYPPX_LIUDING_BUILD_MODELS_OCR=ON` 启用 C++ 组件 `jyppx::liuding::models_ocr`，包含检测、识别、训练图和损失。使用已安装组件时，CMake 项目可请求 `find_package(jyppx REQUIRED COMPONENTS models_ocr)`。整图推理和数据预处理另需 `JYPPX_LIUDING_OCR_OPENCV=ON`，通过 `OpenCV_DIR` 提供静态 OpenCV 5.1.0 的 core、imgproc 和 geometry。统一命令行还需启用视觉任务及 `JYPPX_LIUDING_BUILD_VISION_CLI=ON`。Windows ROCm 配方用 LibTorch 的 `cuda:0` 设备名。
 
@@ -8,7 +8,9 @@
 liuding-forge-vision ocr --source page.png --det-weights det/inference.pdiparams --rec-weights rec/inference.pdiparams --dictionary ppocrv6_tiny_dict.txt --output lines.json
 ```
 
-结果按读序返回 `lines`。每行含原图像素坐标 `quad`、`detection_score`、UTF-8 `text` 和 `recognition_score`。检测采用 DB，按四边形透视裁切，窄高文本行旋转后送入 CTC 识别器。模型输入为单张原始方向图像。C++ 入口 `PpOcrV6TinyPipeline::recognize` 接收 CPU RGB `uint8[H,W,3]`，可设置 `OcrOptions`。每个模型可独立选择固定部署权重或相应本地 checkpoint，使用 `--det-checkpoint` 或 `--rec-checkpoint` 替换对应权重参数。`--rec-weights` 也可直接使用下述固定识别训练权重。
+结果按读序返回 `lines`。每行含原图像素坐标 `quad`、`detection_score`、UTF-8 `text` 和 `recognition_score`。检测采用 DB，按四边形透视裁切，窄高文本行旋转后送入 CTC 识别器。模型输入为单张原始方向图像。C++ 入口 `PpOcrV6TinyPipeline::recognize` 接收 CPU RGB `uint8[H,W,3]`，可设置 `OcrOptions`。tiny 检测器和识别器均可独立选择固定部署权重或相应本地 checkpoint，使用 `--det-checkpoint` 或 `--rec-checkpoint` 替换对应权重参数。`--rec-weights` 也可直接使用下述固定识别训练权重。
+
+`ocr` 和 `ocr-eval` 可用 `--det-model ppocrv6_small_det --det-weights small_det/inference.pdiparams` 选择 small 部署检测器，搭配 tiny 识别权重或识别 checkpoint 及其字典。small 使用官方 DB 框阈值 `0.45`，输出带有 `"det_model":"ppocrv6_small_det"`。`--det-checkpoint` 适用于 tiny。C++ 可将 `PpOcrV6SmallDet` 传入 `PpOcrV6TinyPipeline`，并在 `OcrOptions` 中指定 `box_threshold = 0.45`。
 
 `ocr` 和 `ocr-eval` 支持 `--granularity word`，C++ 对应 `OcrOptions::granularity = OcrOutputGranularity::word`。默认 `line` 维持行级输出。词级模式使用同一次 CTC 前向中置信度至少 0.5 的内嵌 ASCII 空格切分横向裁片，并把估计的词框投回原图。单个区域最多拆为 16 个词。没有可靠边界、旋转过或几何无效的区域继续按整行返回。成功拆出的词继承原框的检测分数，识别分数按各词保留的 CTC 步计算。CLI 词级结果额外包含 `"granularity":"word"`，其 `lines` 数组仍使用原字段。
 
@@ -45,6 +47,8 @@ liuding-forge-vision ocr-eval --manifest pages.json --det-weights det/inference.
 ## 模型接口
 
 `PpOcrV6TinyDet` 和 `create_ppocrv6_tiny_det` 接收检测 `inference.pdiparams` 的完整字节。模型输入为 BGR FP32 `[B,3,H,W]`，两边为 32 的倍数。调用 `prepare_ocr_detection` 可取得已按通道归一化的输入。输出为 `[B,1,H,W]` 的文本区域概率。
+
+`PpOcrV6SmallDet` 和 `create_ppocrv6_small_det` 使用同一张量接口。small 的 PPLCNetV4 和 RepLKFPN 部署图有 162 个参数张量、2,453,353 个参数元素。固定 `inference.pdiparams` 的 SHA-256 为 `5043d4ccc8d63402ccea8feefcee4db57077431a873e78d2191836a178a492da`。官方模型卡声明 Apache-2.0。 [固定 small 检测模型](https://huggingface.co/PaddlePaddle/PP-OCRv6_small_det/tree/106c97591b235f607453300d9fc8c1cad1b25488)
 
 在 `<jyppx/liuding/vision/models/ocr/ppocrv6_tiny_rec.hpp>` 中，`PpOcrV6TinyRec` 和 `create_ppocrv6_tiny_rec` 接收官方 `inference.pdiparams` 的完整字节。前者直接调用 `forward`，后者通过 `nn::ModelAdapter` 接收一个输入张量。模型以 CPU FP32 初始化，调用者负责选择和迁移推理设备。
 

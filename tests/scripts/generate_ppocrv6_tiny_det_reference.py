@@ -1,6 +1,6 @@
 # Copyright 2026 JYPPX Training Framework Contributors
 # Licensed under the Apache License, Version 2.0.
-"""Generate a differential fixture from the pinned native Paddle detector."""
+"""Generate a differential fixture from a pinned Paddle PP-OCRv6 detector."""
 
 import argparse
 import json
@@ -14,22 +14,32 @@ from safetensors.numpy import save_file
 from generate_ppocrv6_tiny_rec_reference import verified_bytes
 
 
+MODEL_HASHES = {
+    "tiny": (
+        "935c18972799dd8f2a2ff424b9f8b2c6adee4b89f3a76f0746210ec33ba9b3d8",
+        "853f7ed317d4f2f80de646842e5bbc32f9d39c601562cbe466cda42e4bafb1b1",
+    ),
+    "small": (
+        "89240f689a4a77aad75ef55a8df0a15c8e1d4980a327d17e58f24bbadde5aeab",
+        "5043d4ccc8d63402ccea8feefcee4db57077431a873e78d2191836a178a492da",
+    ),
+}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("static_model_dir", type=Path)
     parser.add_argument("output_dir", type=Path)
     parser.add_argument("--image", type=Path)
+    parser.add_argument("--capacity", choices=MODEL_HASHES, default="tiny")
     args = parser.parse_args()
     if paddle.__version__ != "3.3.1":
         raise RuntimeError("This fixture uses PaddlePaddle CPU 3.3.1")
     graph = args.static_model_dir / "inference.json"
     weights = args.static_model_dir / "inference.pdiparams"
-    graph_bytes = verified_bytes(
-        graph, "935c18972799dd8f2a2ff424b9f8b2c6adee4b89f3a76f0746210ec33ba9b3d8"
-    )
-    weights_bytes = verified_bytes(
-        weights, "853f7ed317d4f2f80de646842e5bbc32f9d39c601562cbe466cda42e4bafb1b1"
-    )
+    graph_sha, weights_sha = MODEL_HASHES[args.capacity]
+    graph_bytes = verified_bytes(graph, graph_sha)
+    weights_bytes = verified_bytes(weights, weights_sha)
     paddle.set_device("cpu")
     config = inference.Config(str(graph), str(weights))
     config.disable_gpu()

@@ -1080,6 +1080,8 @@ endif()
 
 set(JYPPX_LIUDING_OCR_REFERENCE_DIR "" CACHE PATH
     "Optional pinned Paddle OCR reference fixtures for the differential test")
+set(JYPPX_LIUDING_OCR_SMALL_DET_REFERENCE_DIR "" CACHE PATH
+    "Optional pinned Paddle PP-OCRv6 small detector reference fixture")
 if(TARGET jyppx::liuding::models_ocr)
     add_executable(jyppx_test_ppocrv6_tiny_rec
         vision/test_ppocrv6_tiny_rec.cpp
@@ -1113,12 +1115,19 @@ if(TARGET jyppx::liuding::models_ocr)
                 LABELS "vision_tasks;training;integration;cpu" TIMEOUT 180)
         endif()
     endif()
-    if(JYPPX_LIUDING_OCR_REFERENCE_DIR)
+    if(JYPPX_LIUDING_OCR_REFERENCE_DIR OR JYPPX_LIUDING_OCR_SMALL_DET_REFERENCE_DIR)
         if(NOT TARGET jyppx::liuding::interop)
             message(FATAL_ERROR "OCR reference tests require interop")
         endif()
         target_compile_definitions(jyppx_test_ppocrv6_tiny_rec PRIVATE JYPPX_TEST_OCR_REFERENCE)
         target_link_libraries(jyppx_test_ppocrv6_tiny_rec PRIVATE jyppx::liuding::interop)
+    endif()
+    if(JYPPX_LIUDING_OCR_SMALL_DET_REFERENCE_DIR)
+        add_test(NAME PpOcrSmallDetectorReference
+            COMMAND jyppx_test_ppocrv6_tiny_rec --gtest_filter=PpOcrSmall.DetectorReference
+            WORKING_DIRECTORY "${JYPPX_LIUDING_OCR_SMALL_DET_REFERENCE_DIR}")
+    endif()
+    if(JYPPX_LIUDING_OCR_REFERENCE_DIR)
         add_test(NAME PpOcrTinyPaddleReference
             COMMAND jyppx_test_ppocrv6_tiny_rec --gtest_filter=PpOcrTiny.PaddleReference
             WORKING_DIRECTORY "${JYPPX_LIUDING_OCR_REFERENCE_DIR}")

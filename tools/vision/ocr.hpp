@@ -21,7 +21,7 @@ nlohmann::json predict(const std::filesystem::path& source,
                        const std::filesystem::path& recognizer_checkpoint,
                        const std::filesystem::path& dictionary,
                        const std::string& device, bool split_words,
-                       bool paddle_short_side);
+                       bool paddle_short_side, bool small_detector);
 
 nlohmann::json evaluate_pages(
     const std::filesystem::path& manifest,
@@ -30,7 +30,8 @@ nlohmann::json evaluate_pages(
     const std::filesystem::path& recognizer_weights,
     const std::filesystem::path& recognizer_checkpoint,
     const std::filesystem::path& dictionary, const std::string& device,
-    const std::filesystem::path& output, bool split_words, bool paddle_short_side);
+    const std::filesystem::path& output, bool split_words, bool paddle_short_side,
+    bool small_detector);
 
 nlohmann::json train(const std::filesystem::path& recipe,
                      const nlohmann::json& specification,

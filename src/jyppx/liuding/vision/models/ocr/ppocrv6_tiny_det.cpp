@@ -6,6 +6,7 @@
 #include "lcnet_deploy.hpp"
 
 #include <jyppx/liuding/foundation/sha256.hpp>
+#include <jyppx/liuding/vision/models/ocr/ppocrv6_small_det.hpp>
 #include <jyppx/liuding/vision/models/ocr/ppocrv6_tiny_det.hpp>
 
 #include <ATen/Parallel.h>
@@ -56,9 +57,7 @@ using detail::BlockSpec;
 using detail::BoundState;
 using detail::make_conv;
 
-constexpr std::string_view kPaddleSha =
-    "853f7ed317d4f2f80de646842e5bbc32f9d39c601562cbe466cda42e4bafb1b1";
-constexpr std::array<BlockSpec, 13> kBlocks{{
+constexpr std::array<BlockSpec, 13> kTinyBlocks{{
     {32, 32, 1, 114, 115, 116, 7, 8},
     {32, 32, 1, 118, 119, 120},
     {32, 48, 2, 121, 122, 123, -1, -1, 2},
@@ -73,10 +72,43 @@ constexpr std::array<BlockSpec, 13> kBlocks{{
     {160, 160, 1, 155, 156, 157, 56, 57},
     {160, 160, 1, 159, 160, 161},
 }};
+constexpr std::array<BlockSpec, 13> kSmallBlocks{{
+    {48, 48, 1, 118, 119, 120, 7, 8},
+    {48, 48, 1, 122, 123, 124},
+    {48, 96, 2, 125, 126, 127, -1, -1, 2},
+    {96, 96, 1, 129, 130, 131, 20, 21},
+    {96, 96, 1, 133, 134, 135},
+    {96, 192, 2, 136, 137, 138, -1, -1, 2},
+    {192, 192, 1, 140, 141, 142, 33, 34},
+    {192, 192, 1, 144, 145, 146},
+    {192, 192, 1, 148, 149, 150, 43, 44},
+    {192, 192, 1, 152, 153, 154},
+    {192, 384, 2, 155, 156, 157, -1, -1, 2},
+    {384, 384, 1, 159, 160, 161, 56, 57},
+    {384, 384, 1, 163, 164, 165},
+}};
 constexpr std::array<std::size_t, 4> kStageEnds{2, 5, 10, 13};
-constexpr std::array<int, 4> kInputChannels{32, 48, 64, 160};
-constexpr std::array<int, 4> kLateralIds{64, 73, 82, 91};
-constexpr std::array<int, 4> kDepthwiseIds{162, 163, 164, 165};
+
+struct DetectorSpec {
+  std::string_view sha;
+  std::size_t weight_size;
+  int stem_id;
+  int stem_channels;
+  int pyramid_channels;
+  int depthwise_kernel;
+  int depthwise_id;
+  int lateral_id_step;
+  int projection_offset;
+  int head_id;
+  std::array<BlockSpec, 13> blocks;
+};
+
+constexpr DetectorSpec kTiny{
+    "853f7ed317d4f2f80de646842e5bbc32f9d39c601562cbe466cda42e4bafb1b1",
+    1718055, 108, 16, 64, 5, 162, 9, 6, 166, kTinyBlocks};
+constexpr DetectorSpec kSmall{
+    "5043d4ccc8d63402ccea8feefcee4db57077431a873e78d2191836a178a492da",
+    9817888, 112, 24, 96, 7, 166, 10, 7, 170, kSmallBlocks};
 
 Tensor upsample(const Tensor& input, const Tensor& size_source) {
   return torch::upsample_nearest2d(input, {size_source.size(2), size_source.size(3)});
@@ -95,41 +127,50 @@ struct PyramidLevel {
   SqueezeExcite lateral_gate, output_gate;
 };
 
-}  // namespace
-
-struct PpOcrV6TinyDetImpl::Impl {
-  Impl(PpOcrV6TinyDetImpl& module, std::span<const std::byte> weights) {
+struct Detector {
+  Detector(torch::nn::Module& module, std::span<const std::byte> weights,
+           const DetectorSpec& spec) {
+    if (weights.size() != spec.weight_size || sha256_hex(weights) != spec.sha) {
+      throw CompatibilityError("PP-OCRv6 detector weight identity does not match the pinned Paddle bundle");
+    }
     BoundState state;
     const auto conv = [&](int id, torch::nn::Conv2dOptions options) {
       return make_conv<torch::nn::Conv2d>(module, state,
           "conv2d_" + std::to_string(id), std::move(options));
     };
-    stem_first = conv(108, torch::nn::Conv2dOptions(3, 16, 3).stride(2).padding(1));
-    stem_reduce = conv(109, torch::nn::Conv2dOptions(16, 8, 2));
-    stem_expand = conv(110, torch::nn::Conv2dOptions(8, 16, 2));
-    stem_mix = conv(111, torch::nn::Conv2dOptions(32, 16, 3).stride(2).padding(1));
-    stem_output = conv(112, torch::nn::Conv2dOptions(16, 32, 1));
-    blocks.reserve(kBlocks.size());
-    for (const auto& spec : kBlocks) blocks.emplace_back(module, state, spec);
+    const auto stem_id = spec.stem_id;
+    const auto stem_channels = spec.stem_channels;
+    stem_first = conv(stem_id, torch::nn::Conv2dOptions(3, stem_channels, 3).stride(2).padding(1));
+    stem_reduce = conv(stem_id + 1, torch::nn::Conv2dOptions(stem_channels, stem_channels / 2, 2));
+    stem_expand = conv(stem_id + 2, torch::nn::Conv2dOptions(stem_channels / 2, stem_channels, 2));
+    stem_mix = conv(stem_id + 3, torch::nn::Conv2dOptions(2 * stem_channels, stem_channels, 3).stride(2).padding(1));
+    stem_output = conv(stem_id + 4, torch::nn::Conv2dOptions(stem_channels, 2 * stem_channels, 1));
+    blocks.reserve(spec.blocks.size());
+    for (const auto& block : spec.blocks) blocks.emplace_back(module, state, block);
+    const auto channels = spec.pyramid_channels;
+    const auto out = channels / 4;
     for (std::size_t i = 0; i < levels.size(); ++i) {
       auto& level = levels[i];
-      const auto lateral_id = kLateralIds[i];
-      level.lateral = conv(lateral_id, torch::nn::Conv2dOptions(kInputChannels[i], 64, 1).bias(false));
+      const auto lateral_id = 64 + static_cast<int>(i) * spec.lateral_id_step;
+      const auto projection_id = lateral_id + spec.projection_offset;
+      const auto input = spec.blocks[kStageEnds[i] - 1].output_channels;
+      level.lateral = conv(lateral_id, torch::nn::Conv2dOptions(input, channels, 1).bias(false));
       level.lateral_gate = {
-          conv(lateral_id + 1, torch::nn::Conv2dOptions(64, 16, 1)),
-          conv(lateral_id + 2, torch::nn::Conv2dOptions(16, 64, 1))};
-      level.depthwise = conv(kDepthwiseIds[i],
-                            torch::nn::Conv2dOptions(64, 64, 5).padding(2).groups(64));
-      level.project = conv(lateral_id + 6, torch::nn::Conv2dOptions(64, 16, 1).bias(false));
+          conv(lateral_id + 1, torch::nn::Conv2dOptions(channels, out, 1)),
+          conv(lateral_id + 2, torch::nn::Conv2dOptions(out, channels, 1))};
+      level.depthwise = conv(spec.depthwise_id + static_cast<int>(i),
+                            torch::nn::Conv2dOptions(channels, channels, spec.depthwise_kernel)
+                                .padding(spec.depthwise_kernel / 2).groups(channels));
+      level.project = conv(projection_id, torch::nn::Conv2dOptions(channels, out, 1).bias(false));
       level.output_gate = {
-          conv(lateral_id + 7, torch::nn::Conv2dOptions(16, 4, 1)),
-          conv(lateral_id + 8, torch::nn::Conv2dOptions(4, 16, 1))};
+          conv(projection_id + 1, torch::nn::Conv2dOptions(out, out / 4, 1)),
+          conv(projection_id + 2, torch::nn::Conv2dOptions(out / 4, out, 1))};
     }
-    head = conv(166, torch::nn::Conv2dOptions(64, 16, 3).padding(1));
+    head = conv(spec.head_id, torch::nn::Conv2dOptions(channels, out, 3).padding(1));
     head_up1 = make_conv<torch::nn::ConvTranspose2d>(module, state,
-        "conv2d_transpose_16", torch::nn::ConvTranspose2dOptions(16, 16, 2).stride(2));
+        "conv2d_transpose_16", torch::nn::ConvTranspose2dOptions(out, out, 2).stride(2));
     head_up2 = make_conv<torch::nn::ConvTranspose2d>(module, state,
-        "conv2d_transpose_1", torch::nn::ConvTranspose2dOptions(16, 1, 2).stride(2));
+        "conv2d_transpose_1", torch::nn::ConvTranspose2dOptions(out, 1, 2).stride(2));
     detail::load_pinned_state(weights, state, 162);
   }
 
@@ -181,31 +222,21 @@ struct PpOcrV6TinyDetImpl::Impl {
   std::array<PyramidLevel, 4> levels;
 };
 
-PpOcrV6TinyDetImpl::PpOcrV6TinyDetImpl(std::span<const std::byte> weights) {
-  if (weights.size() != 1718055 || sha256_hex(weights) != kPaddleSha) {
-    throw CompatibilityError("PP-OCRv6 tiny detector weight identity does not match the pinned Paddle bundle");
-  }
-  impl_ = std::make_unique<Impl>(*this, weights);
-  eval();
-}
-
-PpOcrV6TinyDetImpl::~PpOcrV6TinyDetImpl() = default;
-
-Tensor PpOcrV6TinyDetImpl::forward(const Tensor& images) {
+void validate_input(const Tensor& images, bool training) {
   if (!images.defined() || images.dim() != 4 || images.size(0) < 1 ||
       images.size(1) != 3 || images.scalar_type() != torch::kFloat32 ||
       images.layout() != torch::kStrided || images.size(2) < 32 ||
       images.size(3) < 32 || images.size(2) > 4000 || images.size(3) > 4000 ||
       images.size(2) % 32 != 0 || images.size(3) % 32 != 0) {
-    throw InvalidArgument("PP-OCRv6 tiny detector expects FP32 [B,3,H,W] with 32-aligned H and W");
+    throw InvalidArgument("PP-OCRv6 detector expects FP32 [B,3,H,W] with 32-aligned H and W");
   }
-  if (is_training()) {
-    throw InvalidArgument("PP-OCRv6 tiny detector deployment requires evaluation mode");
+  if (training) {
+    throw InvalidArgument("PP-OCRv6 detector deployment requires evaluation mode");
   }
-  return impl_->run(images);
 }
 
-nn::ModelAdapter create_ppocrv6_tiny_det(std::span<const std::byte> weights) {
+template<class Model>
+nn::ModelAdapter adapt_detector(std::span<const std::byte> weights) {
   nn::InvocationSchema schema;
   TensorSchema image_tensor;
   image_tensor.rank = 4;
@@ -213,12 +244,44 @@ nn::ModelAdapter create_ppocrv6_tiny_det(std::span<const std::byte> weights) {
   probability_tensor.rank = 4;
   schema.positional = {ValueSchema::tensor(std::move(image_tensor), "images")};
   return nn::adapt_module(
-      std::make_shared<PpOcrV6TinyDetImpl>(weights),
-      [](PpOcrV6TinyDetImpl& model, const nn::Invocation& input) {
+      std::make_shared<Model>(weights),
+      [](Model& model, const nn::Invocation& input) {
         return c10::IValue(model.forward(input.positional[0].toTensor()));
       },
       std::move(schema),
       ValueSchema::tensor(std::move(probability_tensor), "shrink_probabilities"));
+}
+
+}  // namespace
+
+struct PpOcrV6TinyDetImpl::Impl : Detector {
+  using Detector::Detector;
+};
+
+struct PpOcrV6SmallDetImpl::Impl : Detector {
+  using Detector::Detector;
+};
+
+PpOcrV6TinyDetImpl::PpOcrV6TinyDetImpl(std::span<const std::byte> weights)
+    : impl_(std::make_unique<Impl>(*this, weights, kTiny)) { eval(); }
+PpOcrV6TinyDetImpl::~PpOcrV6TinyDetImpl() = default;
+Tensor PpOcrV6TinyDetImpl::forward(const Tensor& images) {
+  validate_input(images, is_training());
+  return impl_->run(images);
+}
+nn::ModelAdapter create_ppocrv6_tiny_det(std::span<const std::byte> weights) {
+  return adapt_detector<PpOcrV6TinyDetImpl>(weights);
+}
+
+PpOcrV6SmallDetImpl::PpOcrV6SmallDetImpl(std::span<const std::byte> weights)
+    : impl_(std::make_unique<Impl>(*this, weights, kSmall)) { eval(); }
+PpOcrV6SmallDetImpl::~PpOcrV6SmallDetImpl() = default;
+Tensor PpOcrV6SmallDetImpl::forward(const Tensor& images) {
+  validate_input(images, is_training());
+  return impl_->run(images);
+}
+nn::ModelAdapter create_ppocrv6_small_det(std::span<const std::byte> weights) {
+  return adapt_detector<PpOcrV6SmallDetImpl>(weights);
 }
 
 }  // namespace jyppx::liuding::models::ocr

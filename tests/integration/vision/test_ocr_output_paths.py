@@ -67,6 +67,15 @@ def main():
                            "--det-resize", "stretch", "--output", "resize.json")
             assert response.returncode != 0 and "OCR det-resize must be long-side or paddle-short-side" in response.stdout
             assert not (root / "resize.json").exists()
+            response = run(command, source, "0.png", "--dictionary", "dict.txt",
+                           "--det-weights", "init.pdparams", "--rec-weights", "init.pdparams",
+                           "--det-model", "unregistered", "--output", "det-model.json")
+            assert response.returncode != 0 and "Unknown OCR detector model" in response.stdout
+            response = run(command, source, "0.png", "--dictionary", "dict.txt",
+                           "--det-checkpoint", "init.pdparams", "--rec-weights", "init.pdparams",
+                           "--det-model", "ppocrv6_small_det", "--output", "det-model.json")
+            assert response.returncode != 0 and "small detector requires deployment weights" in response.stdout
+            assert not (root / "det-model.json").exists()
         training = ["ocr-train", "--checkpoint", "rejected.checkpoint", "--steps", "1"]
         validation = ["ocr-val", "--checkpoint", "valid.checkpoint"]
 
