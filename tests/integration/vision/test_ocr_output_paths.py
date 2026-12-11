@@ -84,12 +84,10 @@ def main():
 
         medium_det = dict(json.loads((root / "det.json").read_bytes()),
                           det_model="ppocrv6_medium_det")
-        write("medium-det.json", medium_det)
+        write("medium-det.json", dict(medium_det, det_freeze_bn_stats=True))
         response = run(*training, "--recipe", "medium-det.json")
-        assert response.returncode != 0 and "medium detection requires deployment weights" in response.stdout
+        assert response.returncode != 0 and "OCR det_freeze_bn_stats requires --init-weights or --resume" in response.stdout
         assert not (root / "rejected.checkpoint").exists()
-        response = run(*validation, "--recipe", "medium-det.json")
-        assert response.returncode != 0 and "medium detection requires pinned deployment weights" in response.stdout
 
         for recipe, field, value, message in (
             ("det.json", "det_model", "unknown", "Unknown OCR detector model"),
@@ -167,6 +165,11 @@ def main():
         assert metrics["updates"] == 1 and metrics["completed"], metrics
         checkpoint = root / "valid.checkpoint"
         inputs[checkpoint] = checkpoint.read_bytes()
+
+        result = run(*validation, "--recipe", "medium-det.json",
+                     "--output", "wrong-det-checkpoint.json")
+        assert result.returncode != 0 and "OCR detector checkpoint model mismatch" in result.stdout
+        assert not (root / "wrong-det-checkpoint.json").exists()
 
         write("pages.json", [{"image": "0.png", "boxes": [
             {"quad": [[8, 12], [50, 12], [50, 33], [8, 33]], "text": "OCR"}

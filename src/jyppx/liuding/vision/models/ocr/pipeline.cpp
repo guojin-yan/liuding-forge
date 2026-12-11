@@ -529,6 +529,24 @@ PpOcrV6TinyPipeline::PpOcrV6TinyPipeline(
     : PpOcrV6TinyPipeline(device, options, PageDetector(std::move(detector)),
                           RecognizerModel(std::move(recognizer)), dictionary) {}
 
+PpOcrV6TinyPipeline::PpOcrV6TinyPipeline(
+    PpOcrV6MediumDetTraining detector, OcrRecognizer recognizer,
+    std::span<const std::byte> dictionary, const Device& device, const OcrOptions& options)
+    : PpOcrV6TinyPipeline(device, options, PageDetector(std::move(detector)),
+                          std::move(recognizer), dictionary) {}
+
+PpOcrV6TinyPipeline::PpOcrV6TinyPipeline(
+    PpOcrV6MediumDetTraining detector, PpOcrV6SmallRecTraining recognizer,
+    std::span<const std::byte> dictionary, const Device& device, const OcrOptions& options)
+    : PpOcrV6TinyPipeline(device, options, PageDetector(std::move(detector)),
+                          RecognizerModel(std::move(recognizer)), dictionary) {}
+
+PpOcrV6TinyPipeline::PpOcrV6TinyPipeline(
+    PpOcrV6MediumDetTraining detector, PpOcrV6MediumRecTraining recognizer,
+    std::span<const std::byte> dictionary, const Device& device, const OcrOptions& options)
+    : PpOcrV6TinyPipeline(device, options, PageDetector(std::move(detector)),
+                          RecognizerModel(std::move(recognizer)), dictionary) {}
+
 PpOcrV6TinyPipeline::PageDetector PpOcrV6TinyPipeline::page_detector(DetectorModel detector) {
   return std::visit([](auto&& model) -> PageDetector { return std::move(model); },
                     std::move(detector));

@@ -57,6 +57,7 @@ constexpr std::uint64_t kMetadataBytes = 1U << 20;
 constexpr std::uint64_t kStateBytes = 256U << 20;
 constexpr std::uint64_t kSmallRecStateBytes = 384U << 20;
 constexpr std::uint64_t kMediumRecStateBytes = 704U << 20;
+constexpr std::uint64_t kMediumDetStateBytes = 384U << 20;
 constexpr auto kParticipant = "ppocrv6-tiny";
 
 std::string_view detector_name(DetectorCapacity detector) {
@@ -77,7 +78,8 @@ std::string_view recognizer_name(Recognizer recognizer) {
   throw j::InvalidArgument("Unknown OCR recognition model");
 }
 
-std::uint64_t checkpoint_limit(Recognizer recognizer) {
+std::uint64_t checkpoint_limit(Recognizer recognizer, DetectorCapacity detector) {
+  if (detector == DetectorCapacity::medium) return kMediumDetStateBytes;
   switch (recognizer) {
     case Recognizer::tiny: return kStateBytes;
     case Recognizer::small_capacity: return kSmallRecStateBytes;
@@ -278,8 +280,6 @@ Recipe parse_recipe(const fs::path& path, const Json& json, bool training) {
   const auto recognizer = parse_recognizer(json);
   const bool light_svtr = recognizer != Recognizer::tiny;
   const auto detector = parse_detector(json);
-  if (training && detector == DetectorCapacity::medium)
-    throw j::InvalidArgument("PP-OCRv6 medium detection requires deployment weights for evaluation");
   const auto sampling = json.find("rec_sampling");
   if (sampling != json.end() &&
       (!light_svtr || (*sampling != "fixed" && *sampling != "multi_scale")))
@@ -290,8 +290,8 @@ Recipe parse_recipe(const fs::path& path, const Json& json, bool training) {
     throw j::InvalidArgument("OCR rec_freeze_backbone requires small or medium recognition and a boolean");
   const auto freeze_bn = json.find("det_freeze_bn_stats");
   if (freeze_bn != json.end() &&
-      (detector != DetectorCapacity::small_capacity || !freeze_bn->is_boolean()))
-    throw j::InvalidArgument("OCR det_freeze_bn_stats requires small detection and a boolean");
+      (detector == DetectorCapacity::tiny || !freeze_bn->is_boolean()))
+    throw j::InvalidArgument("OCR det_freeze_bn_stats requires small or medium detection and a boolean");
   if (!rec && json.contains("dictionary"))
     throw j::InvalidArgument("Detection recipe takes no dictionary");
   if (!rec && json.contains("nrtr_mode"))
@@ -724,8 +724,8 @@ void save(const fs::path& path, const Json& metadata, const Module& model,
   state.write("optimizer", optim);
   state.write("rng", random);
   if (ema) state.write("ema", ema->values());
-  const auto recognizer = parse_recognizer(metadata.at("recipe"));
-  const auto capacity = checkpoint_limit(recognizer);
+  const auto& recipe = metadata.at("recipe");
+  const auto capacity = checkpoint_limit(parse_recognizer(recipe), parse_detector(recipe));
   j::interop::FileStateArchive archive(path, archive_options(false, capacity));
   archive.begin({{kParticipant,
                   ema ? 2U : 1U,
@@ -735,7 +735,7 @@ void save(const fs::path& path, const Json& metadata, const Module& model,
                   {"Backend kernels may be nondeterministic."}}});
   auto& writer = archive.writer_for(kParticipant);
   writer.write_blob("metadata", bytes(metadata.dump()));
-  if (recognizer != Recognizer::tiny) {
+  if (capacity > kStateBytes) {
     std::vector<std::byte> serialized;
     serialized.reserve(capacity);
     state.save_to([&](const void* data, std::size_t size) {
@@ -765,9 +765,10 @@ struct Checkpoint {
   std::optional<double> ema_decay;
   std::uint64_t state_bytes;
 
-  explicit Checkpoint(const fs::path& path, Recognizer recognizer = Recognizer::tiny)
-      : archive(path, archive_options(true, checkpoint_limit(recognizer))),
-        state_bytes(checkpoint_limit(recognizer)) {
+  explicit Checkpoint(const fs::path& path, Recognizer recognizer = Recognizer::tiny,
+                      DetectorCapacity detector = DetectorCapacity::tiny)
+      : archive(path, archive_options(true, checkpoint_limit(recognizer, detector))),
+        state_bytes(checkpoint_limit(recognizer, detector)) {
     const auto& reader = archive.reader_for(kParticipant);
     const auto version = reader.manifest().schema_version;
     if (version != 1 && version != 2)
@@ -829,12 +830,11 @@ struct Checkpoint {
 };
 
 using Detector = std::variant<o::PpOcrV6TinyDet, o::PpOcrV6TinyDetTraining, o::PpOcrV6SmallDet,
-                              o::PpOcrV6SmallDetTraining, o::PpOcrV6MediumDet>;
+                              o::PpOcrV6SmallDetTraining, o::PpOcrV6MediumDet,
+                              o::PpOcrV6MediumDetTraining>;
 
 Detector load_detector(const fs::path& weights, const fs::path& checkpoint,
                        const Device& device, DetectorCapacity capacity) {
-  if (capacity == DetectorCapacity::medium && !checkpoint.empty())
-    throw j::InvalidArgument("PP-OCRv6 medium detection requires pinned deployment weights");
   if (!weights.empty()) {
     const auto asset = read(weights, kImageBytes);
     const auto on_device = [&](auto model) -> Detector {
@@ -847,7 +847,7 @@ Detector load_detector(const fs::path& weights, const fs::path& checkpoint,
       case DetectorCapacity::medium: return on_device(o::PpOcrV6MediumDet(bytes(asset)));
     }
   }
-  Checkpoint saved(checkpoint);
+  Checkpoint saved(checkpoint, Recognizer::tiny, capacity);
   const auto& identity = saved.metadata.at("recipe");
   if (identity.at("task") != "det" || parse_detector(identity) != capacity)
     throw j::CompatibilityError("OCR detector checkpoint model mismatch");
@@ -857,8 +857,12 @@ Detector load_detector(const fs::path& weights, const fs::path& checkpoint,
     model->eval();
     return model;
   };
-  return capacity == DetectorCapacity::small_capacity ? restore(o::PpOcrV6SmallDetTraining())
-                                                     : restore(o::PpOcrV6TinyDetTraining());
+  switch (capacity) {
+    case DetectorCapacity::tiny: return restore(o::PpOcrV6TinyDetTraining());
+    case DetectorCapacity::small_capacity: return restore(o::PpOcrV6SmallDetTraining());
+    case DetectorCapacity::medium: return restore(o::PpOcrV6MediumDetTraining());
+  }
+  throw j::InvalidArgument("Unknown OCR detector model");
 }
 
 o::OcrRecognizer load_recognizer(const fs::path& weights,
@@ -1131,11 +1135,11 @@ Json train(const fs::path& path, const Json& specification,
   const auto recipe = parse_recipe(path, specification, true);
   const bool supports_initial_weights = recipe.recognition
       ? recipe.nrtr_mode == o::PpOcrV6TinyNrtrMode::paddle_3_7
-      : recipe.detector == DetectorCapacity::small_capacity;
+      : recipe.detector != DetectorCapacity::tiny;
   if (!initial_weights.empty() &&
       (!resume.empty() || !supports_initial_weights)) {
     throw j::InvalidArgument(
-        "OCR --init-weights requires a paddle_3_7 recognition recipe or ppocrv6_small_det without --resume");
+        "OCR --init-weights requires a paddle_3_7 recognition recipe or ppocrv6_small_det/ppocrv6_medium_det without --resume");
   }
   if (recipe.freeze_recognition_backbone && initial_weights.empty() && resume.empty())
     throw j::InvalidArgument("OCR rec_freeze_backbone requires --init-weights or --resume");
@@ -1164,7 +1168,8 @@ Json train(const fs::path& path, const Json& specification,
   o::PpOcrV6TinyRecTraining rec{nullptr};
   std::variant<o::PpOcrV6SmallRecTraining, o::PpOcrV6MediumRecTraining> svtr_rec{
       o::PpOcrV6SmallRecTraining{nullptr}};
-  std::variant<o::PpOcrV6TinyDetTraining, o::PpOcrV6SmallDetTraining> det{o::PpOcrV6TinyDetTraining{nullptr}};
+  std::variant<o::PpOcrV6TinyDetTraining, o::PpOcrV6SmallDetTraining, o::PpOcrV6MediumDetTraining>
+      det{o::PpOcrV6TinyDetTraining{nullptr}};
   std::optional<o::PpOcrV6TinyDictionary> dictionary;
   std::optional<o::PpOcrV6SmallDictionary> small_dictionary;
   Module model;
@@ -1182,7 +1187,12 @@ Json train(const fs::path& path, const Json& specification,
         : o::PpOcrV6TinyRecTraining(bytes(read(initial_weights, 80U << 20)));
     model = rec.ptr();
   } else {
-    if (recipe.detector == DetectorCapacity::small_capacity)
+    if (recipe.detector == DetectorCapacity::medium)
+      det = initial_weights.empty()
+          ? o::PpOcrV6MediumDetTraining()
+          : o::PpOcrV6MediumDetTraining(bytes(read(
+                initial_weights, o::ppocrv6_medium_det_weights_bytes)));
+    else if (recipe.detector == DetectorCapacity::small_capacity)
       det = initial_weights.empty()
           ? o::PpOcrV6SmallDetTraining()
           : o::PpOcrV6SmallDetTraining(bytes(read(
@@ -1207,7 +1217,8 @@ Json train(const fs::path& path, const Json& specification,
   Json initialization;
   if (!initial_weights.empty()) {
     if (!recipe.recognition)
-      initialization = o::ppocrv6_small_det_weights_sha256;
+      initialization = recipe.detector == DetectorCapacity::medium
+          ? o::ppocrv6_medium_det_weights_sha256 : o::ppocrv6_small_det_weights_sha256;
     else if (recipe.recognizer == Recognizer::medium)
       initialization = o::ppocrv6_medium_rec_training_weights_sha256;
     else if (recipe.recognizer == Recognizer::small_capacity)
@@ -1216,7 +1227,7 @@ Json train(const fs::path& path, const Json& specification,
       initialization = o::ppocrv6_tiny_rec_training_weights_sha256;
   }
   if (!resume.empty()) {
-    Checkpoint saved(resume, recipe.recognizer);
+    Checkpoint saved(resume, recipe.recognizer, recipe.detector);
     if (saved.metadata.at("recipe") != identity ||
         saved.metadata.at("dataset_sha256") != data.identity)
       throw j::CompatibilityError(

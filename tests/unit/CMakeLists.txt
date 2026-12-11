@@ -1114,6 +1114,8 @@ if(TARGET jyppx::liuding::models_ocr)
             COMMAND jyppx_test_ppocrv6_tiny_rec --gtest_filter=PpOcrTiny.DetectionTraining)
         add_test(NAME PpOcrSmallDetectionTraining
             COMMAND jyppx_test_ppocrv6_tiny_rec --gtest_filter=PpOcrSmall.DetectionTraining)
+        add_test(NAME PpOcrMediumDetectionTraining
+            COMMAND jyppx_test_ppocrv6_tiny_rec --gtest_filter=PpOcrMedium.DetectionTraining)
         if(TARGET jyppx_vision_cli AND Python3_Interpreter_FOUND)
             add_test(NAME PpOcrTinyCliOutputPaths
                 COMMAND "${Python3_EXECUTABLE}" -B
@@ -1135,7 +1137,10 @@ if(TARGET jyppx::liuding::models_ocr)
         add_test(NAME PpOcrMediumDetectorReference
             COMMAND jyppx_test_ppocrv6_tiny_rec --gtest_filter=PpOcrMedium.DetectorReference
             WORKING_DIRECTORY "${JYPPX_LIUDING_OCR_MEDIUM_DET_REFERENCE_DIR}")
-        set_tests_properties(PpOcrMediumDetectorReference PROPERTIES
+        add_test(NAME PpOcrMediumDetectorTrainingInitialization
+            COMMAND jyppx_test_ppocrv6_tiny_rec --gtest_filter=PpOcrMedium.DetectorTrainingInitialization
+            WORKING_DIRECTORY "${JYPPX_LIUDING_OCR_MEDIUM_DET_REFERENCE_DIR}")
+        set_tests_properties(PpOcrMediumDetectorReference PpOcrMediumDetectorTrainingInitialization PROPERTIES
             LABELS "models_ocr;reference;cpu")
     endif()
     if(JYPPX_LIUDING_OCR_SMALL_DET_REFERENCE_DIR)

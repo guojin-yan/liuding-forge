@@ -6,7 +6,7 @@
 
 - PP-OCRv6 medium 识别支持原生 CTC 与 NRTR 训练、固定 Paddle 权重微调、Adam 检查点续训、裁片验证和整页 OCR。
 
-- PP-OCRv6 medium 检测支持加载固定 Paddle 部署权重，用于独立检测验证和整页 OCR。
+- PP-OCRv6 medium 检测支持原生 DB 训练、从固定 Paddle 部署权重微调、Adam 与 EMA 检查点续训、独立检测验证和整页 OCR。
 
 - PP-OCRv6 small 识别可使用官方训练权重或原生检查点运行整页 OCR，可与 tiny 或 small 检测配对并评估定位及严格转写。
 

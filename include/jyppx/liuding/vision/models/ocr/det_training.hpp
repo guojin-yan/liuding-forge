@@ -64,6 +64,22 @@ class PpOcrV6SmallDetTrainingImpl final : public torch::nn::Module {
 };
 TORCH_MODULE(PpOcrV6SmallDetTraining);
 
+/** @brief PP-OCRv6 medium DB training graph with RepLKPAN and auxiliary heads. */
+class PpOcrV6MediumDetTrainingImpl final : public torch::nn::Module {
+ public:
+  PpOcrV6MediumDetTrainingImpl();
+  /** @brief Initializes the expanded training graph from pinned deployment weights. */
+  explicit PpOcrV6MediumDetTrainingImpl(std::span<const std::byte> deployment_weights);
+  ~PpOcrV6MediumDetTrainingImpl() override;
+  DetectionTrainingOutput forward(const Tensor& images);
+  Tensor detect(const Tensor& images);
+
+ private:
+  struct Impl;
+  std::unique_ptr<Impl> impl_;
+};
+TORCH_MODULE(PpOcrV6MediumDetTraining);
+
 /** @brief DB objective with DiceFocal, masked L1 and all auxiliary terms.
  * Target tensors are FP32 [B,H,W], on the same device as the maps.
  */

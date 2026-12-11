@@ -275,7 +275,7 @@ int Run(const std::vector<std::string>& argv) {
            "    [--rec-model ppocrv6_tiny_rec|ppocrv6_small_rec|ppocrv6_medium_rec]\n"
            "    [--device cpu --granularity line|word --det-resize long-side|paddle-short-side --output result.json]\n"
            "  ocr-train --recipe ocr.json --checkpoint last.checkpoint "
-           "[--resume previous.checkpoint | --init-weights recognition.pdparams|small_det.pdiparams] "
+           "[--resume previous.checkpoint | --init-weights recognition.pdparams|detector.pdiparams] "
            "[--steps N --output metrics.json]\n"
            "  ocr-val --recipe ocr-val.json (--checkpoint last.checkpoint | --weights model-weights) [--output metrics.json]\n"
 #endif
@@ -401,9 +401,9 @@ int Run(const std::vector<std::string>& argv) {
                       {"input_divisor", 1}, {"fixed_input_size", {0, 0}},
                       {"minimum_input_size", 1},
                       {"output_contract", "original_image_quadrilaterals_and_utf8_text"},
-                      {"commands", {"ocr", "ocr-eval", "ocr-val"}},
+                      {"commands", {"ocr", "ocr-eval", "ocr-train", "ocr-val"}},
                       {"requires_external_proposals", false}, {"end_to_end", true},
-                      {"native_training", false}, {"pretrained_weights", true},
+                      {"native_training", true}, {"pretrained_weights", true},
                       {"reference_qualified", false}, {"quality_qualified", false}});
     values.push_back({{"architecture", "ppocrv6_small_rec"}, {"task", "ocr"},
                       {"variant", "small"}, {"component", "models_ocr"},

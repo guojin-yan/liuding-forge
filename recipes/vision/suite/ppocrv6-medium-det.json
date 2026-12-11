@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "task": "det",
+  "det_model": "ppocrv6_medium_det",
+  "manifest": "text-detection-annotations.json",
+  "device": "cpu",
+  "height": 640,
+  "width": 640,
+  "batch": 2,
+  "epochs": 500,
+  "seed": 42,
+  "learning_rate": 0.001,
+  "l2": 0.00001,
+  "lr_schedule": "paddle_cosine",
+  "warmup_epochs": 2,
+  "paddle_ema_decay": 0.9996
+}

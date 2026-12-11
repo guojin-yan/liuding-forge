@@ -2,6 +2,7 @@
 // Product: 六丁炼算 (Liuding Forge)
 // Project alias: JYPPX Training Framework
 // Licensed under the Apache License, Version 2.0.
+#include "detector_intracl.hpp"
 #include "detector_stem_pool.hpp"
 #include "lcnet_deploy.hpp"
 
@@ -12,7 +13,6 @@
 
 #include <ATen/Parallel.h>
 #include <c10/core/InferenceMode.h>
-#include <torch/nn/modules/batchnorm.h>
 
 #include <array>
 #include <cmath>
@@ -58,6 +58,7 @@ using detail::Block;
 using detail::BlockSpec;
 using detail::BoundState;
 using detail::make_conv;
+using detail::MediumDetPaddleIds;
 
 constexpr std::array<BlockSpec, 13> kTinyBlocks{{
     {32, 32, 1, 114, 115, 116, 7, 8},
@@ -75,21 +76,6 @@ constexpr std::array<BlockSpec, 13> kTinyBlocks{{
     {160, 160, 1, 159, 160, 161},
 }};
 constexpr std::array<std::size_t, 4> kStageEnds{2, 5, 10, 13};
-constexpr std::array<BlockSpec, 13> kMediumBlocks{{
-    {128, 128, 1, 177, 178, 179, 7, 8},
-    {128, 128, 1, 181, 182, 183},
-    {128, 256, 2, 184, 185, 186, -1, -1, 2},
-    {256, 256, 1, 188, 189, 190, 20, 21},
-    {256, 256, 1, 192, 193, 194},
-    {256, 512, 2, 195, 196, 197, -1, -1, 2},
-    {512, 512, 1, 199, 200, 201, 33, 34},
-    {512, 512, 1, 203, 204, 205},
-    {512, 512, 1, 207, 208, 209, 43, 44},
-    {512, 512, 1, 211, 212, 213},
-    {512, 896, 2, 214, 215, 216, -1, -1, 2},
-    {896, 896, 1, 218, 219, 220, 56, 57},
-    {896, 896, 1, 222, 223, 224},
-}};
 
 struct DetectorSpec {
   std::string_view sha;
@@ -262,20 +248,11 @@ struct FusedLargeKernelProjection {
   torch::nn::Conv2d depthwise{nullptr}, pointwise{nullptr};
 };
 
-struct IntraCl {
+struct DeploymentIntraCl : detail::IntraCl {
   void bind(const PaddleConvolutions& conv, int id, int normalization_id) {
-    reduce = conv(id, torch::nn::Conv2dOptions(64, 32, 1));
-    expand = conv(id + 1, torch::nn::Conv2dOptions(32, 64, 1));
-    for (int index = 0; index < 3; ++index) {
-      const auto kernel = 7 - 2 * index;
-      const auto pad = kernel / 2;
-      vertical[index] = conv(id + 2 + index,
-          torch::nn::Conv2dOptions(32, 32, {kernel, 1}).padding({pad, 0}));
-      horizontal[index] = conv(id + 5 + index,
-          torch::nn::Conv2dOptions(32, 32, {1, kernel}).padding({0, pad}));
-      square[index] = conv(id + 8 + index,
-          torch::nn::Conv2dOptions(32, 32, kernel).padding(pad));
-    }
+    bind_convolutions([&](const std::string&, int offset, torch::nn::Conv2dOptions options) {
+      return conv(id + offset, std::move(options));
+    });
     const auto name = "batch_norm2d_" + std::to_string(normalization_id);
     norm = conv.module.register_module(name, torch::nn::BatchNorm2d(64));
     conv.state.emplace(name + ".w_0", norm->weight);
@@ -284,18 +261,6 @@ struct IntraCl {
     conv.state.emplace(name + ".w_2", norm->running_var);
   }
 
-  Tensor forward(const Tensor& input) {
-    auto value = reduce(input);
-    for (std::size_t i = 0; i < square.size(); ++i)
-      value = square[i](value) + vertical[i](value) + horizontal[i](value);
-    return input + norm(expand(value)).relu();
-  }
-
-  torch::nn::Conv2d reduce{nullptr}, expand{nullptr};
-  std::array<torch::nn::Conv2d, 3> vertical{nullptr, nullptr, nullptr};
-  std::array<torch::nn::Conv2d, 3> horizontal{nullptr, nullptr, nullptr};
-  std::array<torch::nn::Conv2d, 3> square{nullptr, nullptr, nullptr};
-  torch::nn::BatchNorm2d norm{nullptr};
 };
 
 struct MediumDetector {
@@ -306,25 +271,25 @@ struct MediumDetector {
     }
     BoundState state;
     const PaddleConvolutions conv{module, state};
-    stem.bind(conv, 171, 64);
-    blocks.reserve(kMediumBlocks.size());
-    for (const auto& block : kMediumBlocks) blocks.emplace_back(module, state, block);
-    constexpr std::array lateral_ids{64, 77, 91, 105};
+    stem.bind(conv, MediumDetPaddleIds::stem, 64);
+    blocks.reserve(detail::kMediumDetBlocks.size());
+    for (const auto& block : detail::kMediumDetBlocks) blocks.emplace_back(module, state, block);
     for (std::size_t i = 0; i < levels.size(); ++i) {
       const auto index = static_cast<int>(i);
       auto& level = levels[i];
-      const auto channels = kMediumBlocks[kStageEnds[i] - 1].output_channels;
-      level.lateral = conv(lateral_ids[i],
+      const auto channels = detail::kMediumDetBlocks[kStageEnds[i] - 1].output_channels;
+      level.lateral = conv(MediumDetPaddleIds::lateral[i],
           torch::nn::Conv2dOptions(channels, 256, 1).bias(false));
-      level.top_down.bind(conv, 225 + 2 * index, 256);
-      level.bottom_up.bind(conv, 233 + 2 * index, 64);
-      level.intracl.bind(conv, 119 + 11 * index, 102 + index);
+      level.top_down.bind(conv, MediumDetPaddleIds::input_projection(index), 256);
+      level.bottom_up.bind(conv, MediumDetPaddleIds::output_projection(index), 64);
+      level.intracl.bind(conv, MediumDetPaddleIds::intracl(index),
+                        MediumDetPaddleIds::intracl_norm(index));
     }
     for (std::size_t i = 0; i < downsample.size(); ++i) {
-      downsample[i] = conv(84 + 14 * static_cast<int>(i),
+      downsample[i] = conv(MediumDetPaddleIds::downsample(static_cast<int>(i)),
           torch::nn::Conv2dOptions(64, 64, 3).stride(2).padding(1).bias(false));
     }
-    head.bind(conv, 241, 256);
+    head.bind(conv, MediumDetPaddleIds::head, 256);
     detail::load_pinned_state(weights, state, 257);
   }
 
@@ -361,7 +326,7 @@ struct MediumDetector {
   struct Level {
     torch::nn::Conv2d lateral{nullptr};
     FusedLargeKernelProjection top_down, bottom_up;
-    IntraCl intracl;
+    DeploymentIntraCl intracl;
   };
   DetectorStem stem;
   DbShrinkHead head;

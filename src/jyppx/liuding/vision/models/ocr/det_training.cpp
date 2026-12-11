@@ -2,11 +2,13 @@
 // Product: 六丁炼算 (Liuding Forge)
 // Project alias: JYPPX Training Framework
 // Licensed under the Apache License, Version 2.0.
+#include "detector_intracl.hpp"
 #include "lcnet_deploy.hpp"
 #include "lcnet_training.hpp"
 
 #include <jyppx/liuding/foundation/error.hpp>
 #include <jyppx/liuding/vision/models/ocr/det_training.hpp>
+#include <jyppx/liuding/vision/models/ocr/ppocrv6_medium_det.hpp>
 #include <jyppx/liuding/vision/models/ocr/ppocrv6_small_det.hpp>
 
 #include <set>
@@ -18,110 +20,179 @@ using detail::BackboneBlock;
 using detail::ConvNorm;
 using ConvOptions = torch::nn::Conv2dOptions;
 using TransposeOptions = torch::nn::ConvTranspose2dOptions;
+using detail::MediumDetPaddleIds;
 
-void initialize_small_detector_from_deployment(
-    torch::nn::Module& training, std::span<const std::byte> weights) {
+struct DetectorTransfer {
+  DetectorTransfer(torch::nn::Module& training, const torch::nn::Module& deployment)
+      : source_parameters(deployment.named_parameters()), source_buffers(deployment.named_buffers()),
+        parameters(training.named_parameters()), buffers(training.named_buffers()) {}
+
   torch::NoGradGuard guard;
-  const PpOcrV6SmallDet deployment(weights);
-  const auto source = deployment->named_parameters();
-  const auto parameters = training.named_parameters();
-  const auto buffers = training.named_buffers();
+  torch::OrderedDict<std::string, Tensor> source_parameters, source_buffers, parameters, buffers;
   std::set<std::string> consumed, initialized;
 
-  const auto state = [&](const std::string& name) -> const Tensor& {
+  const Tensor& state(const std::string& name) {
     const auto* field = parameters.find(name);
     if (!field) field = buffers.find(name);
     if (!field || !initialized.insert(name).second)
-      throw InternalError("Invalid PP-OCRv6 small detector destination: " + name);
+      throw InternalError("Invalid PP-OCRv6 detector destination: " + name);
     return *field;
-  };
-  const auto copy = [](const Tensor& destination, const Tensor& value) {
+  }
+
+  static void copy(const Tensor& destination, const Tensor& value) {
     if (destination.sizes() != value.sizes() || destination.scalar_type() != value.scalar_type())
-      throw InternalError("PP-OCRv6 small detector transfer tensor extent mismatch");
+      throw InternalError("PP-OCRv6 detector transfer tensor extent mismatch");
     destination.copy_(value);
-  };
-  const auto transfer = [&](const std::string& to, const std::string& from) {
-    const auto* value = source.find(from);
+  }
+
+  void transfer(const std::string& to, const std::string& from) {
+    const auto* value = source_parameters.find(from);
+    if (!value) value = source_buffers.find(from);
     if (!value || !consumed.insert(from).second)
-      throw InternalError("Invalid PP-OCRv6 small detector source: " + from);
+      throw InternalError("Invalid PP-OCRv6 detector source: " + from);
     copy(state(to), *value);
-  };
-  const auto initialize_norm = [&](const std::string& name) {
+  }
+
+  void initialize_norm(const std::string& name) {
     // The new BN has an eval scale of one with LibTorch's default epsilon.
     state(name + ".weight").fill_(1.F);
     state(name + ".running_mean").zero_();
     state(name + ".running_var").fill_(1.F - 1e-5F);
     state(name + ".num_batches_tracked").zero_();
-  };
-  const auto layer = [](int id) { return "conv2d_" + std::to_string(id); };
-  const auto fused = [&](const std::string& name, int id) {
+  }
+
+  static std::string layer(int id) { return "conv2d_" + std::to_string(id); }
+
+  void fused(const std::string& name, int id) {
     transfer(name + ".conv.weight", layer(id) + ".weight");
     transfer(name + ".norm.bias", layer(id) + ".bias");
     initialize_norm(name + ".norm");
-  };
-  const auto quiet_branch = [&](const std::string& name) {
+  }
+
+  void quiet_branch(const std::string& name) {
     state(name + ".conv.weight").zero_();
     state(name + ".norm.bias").zero_();
     initialize_norm(name + ".norm");
-  };
-  const auto biased = [&](const std::string& to, const std::string& from) {
+  }
+
+  void biased(const std::string& to, const std::string& from) {
     transfer(to + ".weight", from + ".weight");
     transfer(to + ".bias", from + ".bias");
-  };
+  }
 
-  constexpr std::array stem{"stem_first", "stem_reduce", "stem_expand", "stem_mix", "stem_output"};
-  for (std::size_t i = 0; i < stem.size(); ++i) fused(stem[i], 112 + static_cast<int>(i));
-  for (std::size_t i = 0; i < detail::kSmallDetBlocks.size(); ++i) {
-    const auto& block = detail::kSmallDetBlocks[i];
-    const auto name = "block" + std::to_string(i);
-    fused(name + ".token", block.token);
-    fused(name + ".expand", block.expand);
-    fused(name + ".compress", block.compress);
-    if (block.squeeze >= 0) {
-      biased(name + ".squeeze", layer(block.squeeze));
-      biased(name + ".excite", layer(block.excite));
-    }
-    if (block.height_stride == 1) {
-      // The exported depthwise kernel already includes the residual identity.
-      state(name + ".token_pointwise.weight").fill_(-1.F);
-      state(name + ".token_norm.bias").zero_();
-      initialize_norm(name + ".token_norm");
+  void backbone(int stem_id, const std::array<detail::BlockSpec, 13>& blocks) {
+    constexpr std::array stem{"stem_first", "stem_reduce", "stem_expand", "stem_mix", "stem_output"};
+    for (std::size_t i = 0; i < stem.size(); ++i) fused(stem[i], stem_id + static_cast<int>(i));
+    for (std::size_t i = 0; i < blocks.size(); ++i) {
+      const auto& block = blocks[i];
+      const auto name = "block" + std::to_string(i);
+      fused(name + ".token", block.token);
+      fused(name + ".expand", block.expand);
+      fused(name + ".compress", block.compress);
+      if (block.squeeze >= 0) {
+        biased(name + ".squeeze", layer(block.squeeze));
+        biased(name + ".excite", layer(block.excite));
+      }
+      if (block.height_stride == 1) {
+        // The exported depthwise kernel already includes the residual identity.
+        state(name + ".token_pointwise.weight").fill_(-1.F);
+        state(name + ".token_norm.bias").zero_();
+        initialize_norm(name + ".token_norm");
+      }
     }
   }
+
+  void heads(int id) {
+    fused("main.shrink.first", id);
+    biased("main.shrink.up1", "conv2d_transpose_16");
+    state("main.shrink.norm.bias").zero_();
+    initialize_norm("main.shrink.norm");
+    biased("main.shrink.up2", "conv2d_transpose_1");
+
+    // Initialize the seven training-only maps from the main shrink head.
+    constexpr std::string_view shrink = "main.shrink.";
+    for (const auto& fields : {&parameters, &buffers}) {
+      for (const auto& field : *fields) {
+        if (!field.key().starts_with(shrink)) continue;
+        const auto suffix = field.key().substr(shrink.size());
+        for (const auto* name : {"main.threshold.", "aux_p4.shrink.", "aux_p4.threshold.",
+                                 "aux_p3.shrink.", "aux_p3.threshold.",
+                                 "aux_p2.shrink.", "aux_p2.threshold."})
+          copy(state(name + suffix), field.value());
+      }
+    }
+  }
+
+  void require_complete() const {
+    if (consumed.size() != source_parameters.size() + source_buffers.size() ||
+        initialized.size() != parameters.size() + buffers.size())
+      throw InternalError("Incomplete PP-OCRv6 detector transfer");
+  }
+};
+
+void initialize_small_detector_from_deployment(
+    torch::nn::Module& training, std::span<const std::byte> weights) {
+  const PpOcrV6SmallDet deployment(weights);
+  DetectorTransfer transfer(training, *deployment);
+  transfer.backbone(112, detail::kSmallDetBlocks);
   for (int i = 0; i < 4; ++i) {
     const auto name = "pyramid" + std::to_string(i);
     const auto lateral = 64 + 10 * i;
     const auto output = lateral + 7;
-    transfer(name + ".lateral.project.weight", layer(lateral) + ".weight");
-    biased(name + ".lateral.reduce", layer(lateral + 1));
-    biased(name + ".lateral.expand", layer(lateral + 2));
-    fused(name + ".origin", 166 + i);
+    transfer.transfer(name + ".lateral.project.weight", transfer.layer(lateral) + ".weight");
+    transfer.biased(name + ".lateral.reduce", transfer.layer(lateral + 1));
+    transfer.biased(name + ".lateral.expand", transfer.layer(lateral + 2));
+    transfer.fused(name + ".origin", 166 + i);
     for (const auto* branch : {".local", ".dilated", ".dilated_wide"})
-      quiet_branch(name + branch);
-    transfer(name + ".output.project.weight", layer(output) + ".weight");
-    biased(name + ".output.reduce", layer(output + 1));
-    biased(name + ".output.expand", layer(output + 2));
+      transfer.quiet_branch(name + branch);
+    transfer.transfer(name + ".output.project.weight", transfer.layer(output) + ".weight");
+    transfer.biased(name + ".output.reduce", transfer.layer(output + 1));
+    transfer.biased(name + ".output.expand", transfer.layer(output + 2));
   }
-  fused("main.shrink.first", 170);
-  biased("main.shrink.up1", "conv2d_transpose_16");
-  state("main.shrink.norm.bias").zero_();
-  initialize_norm("main.shrink.norm");
-  biased("main.shrink.up2", "conv2d_transpose_1");
+  transfer.heads(170);
+  transfer.require_complete();
+}
 
-  // Initialize the seven training-only maps from the main shrink head.
-  constexpr std::string_view shrink = "main.shrink.";
-  for (const auto& fields : {&parameters, &buffers}) {
-    for (const auto& field : *fields) {
-      if (!field.key().starts_with(shrink)) continue;
-      const auto suffix = field.key().substr(shrink.size());
-      for (const auto* name : {"main.threshold.", "aux_p4.shrink.", "aux_p4.threshold.",
-                               "aux_p3.shrink.", "aux_p3.threshold.",
-                               "aux_p2.shrink.", "aux_p2.threshold."})
-        copy(state(name + suffix), field.value());
+constexpr std::array<std::array<int, 2>, 4> kMediumDilatedBranches{{
+    {5, 1}, {5, 2}, {3, 3}, {3, 4},
+}};
+
+std::string branch_name(int kernel, int dilation) {
+  return "dilated_" + std::to_string(kernel) + "_" + std::to_string(dilation);
+}
+
+void initialize_medium_detector_from_deployment(
+    torch::nn::Module& training, std::span<const std::byte> weights) {
+  const PpOcrV6MediumDet deployment(weights);
+  DetectorTransfer transfer(training, *deployment);
+  transfer.backbone(MediumDetPaddleIds::stem, detail::kMediumDetBlocks);
+  const auto projection = [&](const std::string& name, int id) {
+    transfer.fused(name + ".origin", id);
+    transfer.fused(name + ".pointwise", id + 1);
+    for (const auto& [kernel, dilation] : kMediumDilatedBranches)
+      transfer.quiet_branch(name + "." + branch_name(kernel, dilation));
+  };
+  for (int i = 0; i < 4; ++i) {
+    const auto name = "pyramid" + std::to_string(i);
+    transfer.transfer(name + ".lateral.weight",
+                      transfer.layer(MediumDetPaddleIds::lateral[i]) + ".weight");
+    projection(name + ".input_projection", MediumDetPaddleIds::input_projection(i));
+    projection(name + ".output_projection", MediumDetPaddleIds::output_projection(i));
+    // Reuse the deployed convolution names and ordering for the unfused IntraCL state.
+    const auto intracl = "intracl" + std::to_string(i);
+    for (int offset = 0; offset < 11; ++offset) {
+      const auto from = transfer.layer(MediumDetPaddleIds::intracl(i) + offset);
+      transfer.biased(intracl + "." + from, from);
     }
+    const auto norm = "batch_norm2d_" + std::to_string(MediumDetPaddleIds::intracl_norm(i));
+    for (const auto* key : {".weight", ".bias", ".running_mean", ".running_var", ".num_batches_tracked"})
+      transfer.transfer(intracl + ".norm" + key, norm + key);
+    if (i != 0)
+      transfer.transfer(name + ".downsample.weight",
+                        transfer.layer(MediumDetPaddleIds::downsample(i - 1)) + ".weight");
   }
-  if (consumed.size() != source.size() || initialized.size() != parameters.size() + buffers.size())
-    throw InternalError("Incomplete PP-OCRv6 small detector transfer");
+  transfer.heads(MediumDetPaddleIds::head);
+  transfer.require_complete();
 }
 
 struct PyramidProjection : torch::nn::Module {
@@ -250,13 +321,15 @@ Tensor map_loss(const Tensor& maps, const DetectionTargets& targets) {
          10 * threshold + dice_focal(maps.select(1, 2), targets.shrink, targets.shrink_mask);
 }
 
-struct TrainingDetector {
-  TrainingDetector(torch::nn::Module& module, bool small_capacity) {
-    const std::int64_t stem_width = small_capacity ? 24 : 16;
-    const std::int64_t pyramid_width = small_capacity ? 96 : 64;
-    const std::array<std::int64_t, 4> stage_widths = small_capacity
-        ? std::array<std::int64_t, 4>{48, 96, 192, 384}
-        : std::array<std::int64_t, 4>{32, 48, 64, 160};
+using StageWidths = std::array<std::int64_t, 4>;
+
+std::array<std::int64_t, 2> spatial_size(const Tensor& value) {
+  return {value.size(2), value.size(3)};
+}
+
+struct DetectorBackbone {
+  DetectorBackbone(torch::nn::Module& module, std::int64_t stem_width,
+                   const StageWidths& stage_widths) {
     const auto stem = [&module](const char* name, ConvOptions options) {
       return module.register_module(name, std::make_shared<ConvNorm>(options));
     };
@@ -276,17 +349,10 @@ struct TrainingDetector {
           std::make_shared<BackboneBlock>(input_width, width, stride, use_se[i], stride));
       input_width = width;
     }
-    for (std::size_t i = 0; i < levels.size(); ++i) {
-      levels[i] = module.register_module("pyramid" + std::to_string(i),
-                                         std::make_shared<PyramidBlock>(stage_widths[i], pyramid_width, small_capacity));
-    }
-    main = module.register_module("main", std::make_shared<DbHead>(pyramid_width));
-    for (std::size_t i = 0; i < aux.size(); ++i) {
-      aux[i] = module.register_module("aux_p" + std::to_string(4 - i), std::make_shared<DbHead>(pyramid_width));
-    }
   }
 
-  DetectionTrainingOutput run(const Tensor& images, bool training) {
+  template <class Project>
+  std::array<Tensor, 4> forward(const Tensor& images, Project project) {
     const auto initial = first->forward(images).relu();
     const auto pad = [](const Tensor& x) { return torch::constant_pad_nd(x, {0, 1, 0, 1}); };
     const auto pool = torch::max_pool2d(pad(initial), {2, 2}, {1, 1});
@@ -298,38 +364,163 @@ struct TrainingDetector {
     for (std::size_t i = 0; i < backbone.size(); ++i) {
       x = backbone[i]->forward(x);
       if (i + 1 == ends[stage]) {
-        lateral[stage] = levels[stage]->lateral->forward(x);
+        lateral[stage] = project(stage, x);
         ++stage;
       }
     }
-    const auto size = [](const Tensor& x) { return std::array<std::int64_t, 2>{x.size(2), x.size(3)}; };
-    for (std::size_t i = lateral.size() - 1; i > 0; --i) {
-      lateral[i - 1] = lateral[i - 1] + torch::upsample_nearest2d(lateral[i], size(lateral[i - 1]));
-    }
-    std::vector<Tensor> pyramid;
-    for (std::size_t i = levels.size(); i-- > 0;) {
-      const auto projected = levels[i]->forward(lateral[i]);
-      pyramid.push_back(i == 0 ? projected : torch::upsample_nearest2d(projected, size(lateral[0])));
-    }
-    DetectionTrainingOutput result{main->forward(torch::cat(pyramid, 1)), {}};
+    return lateral;
+  }
+  std::shared_ptr<ConvNorm> first, reduce, expand, mix, output;
+  std::array<std::shared_ptr<BackboneBlock>, 13> backbone;
+};
+
+struct DetectionHeads {
+  void bind(torch::nn::Module& module, std::int64_t width) {
+    main = module.register_module("main", std::make_shared<DbHead>(width));
+    for (std::size_t i = 0; i < aux.size(); ++i)
+      aux[i] = module.register_module("aux_p" + std::to_string(4 - i), std::make_shared<DbHead>(width));
+  }
+
+  DetectionTrainingOutput forward(const Tensor& features, const std::array<Tensor, 4>& lateral,
+                                  bool training) {
+    DetectionTrainingOutput result{main->forward(features), {}};
     if (training) {
       for (std::size_t i = 0; i < aux.size(); ++i) {
         const auto stage = 2 - i;
         const auto feature = stage == 0 ? lateral[0] :
-            torch::upsample_bilinear2d(lateral[stage], size(lateral[0]), false);
+            torch::upsample_bilinear2d(lateral[stage], spatial_size(lateral[0]), false);
         result.auxiliary[i] = aux[i]->forward(feature);
       }
     }
     return result;
   }
-  std::shared_ptr<ConvNorm> first, reduce, expand, mix, output;
-  std::array<std::shared_ptr<BackboneBlock>, 13> backbone;
-  std::array<std::shared_ptr<PyramidBlock>, 4> levels;
   std::shared_ptr<DbHead> main;
   std::array<std::shared_ptr<DbHead>, 3> aux;
 };
 
-DetectionTrainingOutput train_detector(TrainingDetector& detector, const Tensor& images,
+struct TrainingDetector {
+  TrainingDetector(torch::nn::Module& module, bool small_capacity)
+      : TrainingDetector(module, small_capacity,
+                         small_capacity ? StageWidths{48, 96, 192, 384}
+                                        : StageWidths{32, 48, 64, 160}) {}
+
+  TrainingDetector(torch::nn::Module& module, bool small_capacity, const StageWidths& widths)
+      : backbone(module, small_capacity ? 24 : 16, widths) {
+    const auto pyramid_width = small_capacity ? 96 : 64;
+    for (std::size_t i = 0; i < levels.size(); ++i) {
+      levels[i] = module.register_module("pyramid" + std::to_string(i),
+          std::make_shared<PyramidBlock>(widths[i], pyramid_width, small_capacity));
+    }
+    heads.bind(module, pyramid_width);
+  }
+
+  DetectionTrainingOutput run(const Tensor& images, bool training) {
+    auto lateral = backbone.forward(images, [&](std::size_t stage, const Tensor& value) {
+      return levels[stage]->lateral->forward(value);
+    });
+    for (std::size_t i = lateral.size() - 1; i > 0; --i) {
+      lateral[i - 1] = lateral[i - 1] + torch::upsample_nearest2d(lateral[i], spatial_size(lateral[i - 1]));
+    }
+    std::vector<Tensor> pyramid;
+    for (std::size_t i = levels.size(); i-- > 0;) {
+      const auto projected = levels[i]->forward(lateral[i]);
+      pyramid.push_back(i == 0 ? projected : torch::upsample_nearest2d(projected, spatial_size(lateral[0])));
+    }
+    return heads.forward(torch::cat(pyramid, 1), lateral, training);
+  }
+  DetectorBackbone backbone;
+  std::array<std::shared_ptr<PyramidBlock>, 4> levels;
+  DetectionHeads heads;
+};
+
+struct LargeKernelTrainingProjection : torch::nn::Module {
+  explicit LargeKernelTrainingProjection(std::int64_t channels) {
+    const auto bind = [&](const std::string& name, int kernel, int dilation) {
+      return register_module(name, std::make_shared<ConvNorm>(
+          ConvOptions(channels, channels, kernel).groups(channels).dilation(dilation)
+              .padding(dilation * (kernel - 1) / 2)));
+    };
+    origin = bind("origin", 9, 1);
+    for (std::size_t i = 0; i < dilated.size(); ++i) {
+      const auto [kernel, dilation] = kMediumDilatedBranches[i];
+      dilated[i] = bind(branch_name(kernel, dilation), kernel, dilation);
+    }
+    pointwise = register_module("pointwise", std::make_shared<ConvNorm>(ConvOptions(channels, 64, 1)));
+  }
+
+  Tensor forward(const Tensor& input) {
+    auto result = origin->forward(input);
+    for (auto& branch : dilated) result = result + branch->forward(input);
+    return pointwise->forward(result);
+  }
+
+  std::shared_ptr<ConvNorm> origin, pointwise;
+  std::array<std::shared_ptr<ConvNorm>, kMediumDilatedBranches.size()> dilated;
+};
+
+struct MediumPyramidLevel : torch::nn::Module {
+  MediumPyramidLevel(std::int64_t channels, bool has_finer_level)
+      : lateral(register_module("lateral", torch::nn::Conv2d(ConvOptions(channels, 256, 1).bias(false)))),
+        input_projection(register_module("input_projection", std::make_shared<LargeKernelTrainingProjection>(256))),
+        output_projection(register_module("output_projection", std::make_shared<LargeKernelTrainingProjection>(64))) {
+    if (has_finer_level)
+      downsample = register_module("downsample", torch::nn::Conv2d(ConvOptions(64, 64, 3).stride(2).padding(1).bias(false)));
+  }
+
+  torch::nn::Conv2d lateral, downsample{nullptr};
+  std::shared_ptr<LargeKernelTrainingProjection> input_projection, output_projection;
+};
+
+struct TrainingIntraCl : torch::nn::Module, detail::IntraCl {
+  explicit TrainingIntraCl(int first_convolution) {
+    bind_convolutions([&](const std::string&, int offset, ConvOptions options) {
+      return register_module(DetectorTransfer::layer(first_convolution + offset), torch::nn::Conv2d(options));
+    });
+    norm = register_module("norm", torch::nn::BatchNorm2d(64));
+  }
+};
+
+struct MediumTrainingDetector {
+  static constexpr StageWidths widths{128, 256, 512, 896};
+  explicit MediumTrainingDetector(torch::nn::Module& module) : backbone(module, 64, widths) {
+    for (std::size_t i = 0; i < levels.size(); ++i) {
+      const auto stage = std::to_string(i);
+      levels[i] = module.register_module("pyramid" + stage,
+          std::make_shared<MediumPyramidLevel>(widths[i], i != 0));
+      context[i] = module.register_module("intracl" + stage,
+          std::make_shared<TrainingIntraCl>(MediumDetPaddleIds::intracl(static_cast<int>(i))));
+    }
+    heads.bind(module, 256);
+  }
+
+  DetectionTrainingOutput run(const Tensor& images, bool training) {
+    auto lateral = backbone.forward(images, [&](std::size_t stage, const Tensor& value) {
+      return levels[stage]->lateral(value);
+    });
+    std::array<Tensor, 4> pyramid;
+    for (std::size_t i = lateral.size() - 1; i > 0; --i) {
+      lateral[i - 1] = lateral[i - 1] + torch::upsample_nearest2d(lateral[i], spatial_size(lateral[i - 1]));
+      pyramid[i] = levels[i]->input_projection->forward(lateral[i]);
+    }
+    pyramid[0] = levels[0]->input_projection->forward(lateral[0]);
+    for (std::size_t i = 1; i < pyramid.size(); ++i)
+      pyramid[i] = pyramid[i] + levels[i]->downsample(pyramid[i - 1]);
+    for (std::size_t i = 0; i < pyramid.size(); ++i) {
+      pyramid[i] = context[i]->forward(levels[i]->output_projection->forward(pyramid[i]));
+      if (i != 0) pyramid[i] = torch::upsample_nearest2d(pyramid[i], spatial_size(pyramid[0]));
+    }
+    return heads.forward(torch::cat({pyramid[3], pyramid[2], pyramid[1], pyramid[0]}, 1),
+                         lateral, training);
+  }
+
+  DetectorBackbone backbone;
+  std::array<std::shared_ptr<MediumPyramidLevel>, 4> levels;
+  std::array<std::shared_ptr<TrainingIntraCl>, 4> context;
+  DetectionHeads heads;
+};
+
+template <class Detector>
+DetectionTrainingOutput train_detector(Detector& detector, const Tensor& images,
                                         bool training) {
   if (!training) throw InvalidArgument("DB training requires train mode");
   verify_input(images);
@@ -339,7 +530,8 @@ DetectionTrainingOutput train_detector(TrainingDetector& detector, const Tensor&
   return detector.run(images, true);
 }
 
-Tensor evaluate_detector(TrainingDetector& detector, const Tensor& images, bool training) {
+template <class Detector>
+Tensor evaluate_detector(Detector& detector, const Tensor& images, bool training) {
   if (training) throw InvalidArgument("DB prediction requires eval mode");
   verify_input(images);
   return detector.run(images, false).maps;
@@ -352,6 +544,9 @@ struct PpOcrV6TinyDetTrainingImpl::Impl : TrainingDetector {
 };
 struct PpOcrV6SmallDetTrainingImpl::Impl : TrainingDetector {
   using TrainingDetector::TrainingDetector;
+};
+struct PpOcrV6MediumDetTrainingImpl::Impl : MediumTrainingDetector {
+  using MediumTrainingDetector::MediumTrainingDetector;
 };
 
 PpOcrV6TinyDetTrainingImpl::PpOcrV6TinyDetTrainingImpl() : impl_(std::make_unique<Impl>(*this, false)) {}
@@ -374,6 +569,19 @@ DetectionTrainingOutput PpOcrV6SmallDetTrainingImpl::forward(const Tensor& image
   return train_detector(*impl_, images, is_training());
 }
 Tensor PpOcrV6SmallDetTrainingImpl::detect(const Tensor& images) {
+  return evaluate_detector(*impl_, images, is_training());
+}
+
+PpOcrV6MediumDetTrainingImpl::PpOcrV6MediumDetTrainingImpl() : impl_(std::make_unique<Impl>(*this)) {}
+PpOcrV6MediumDetTrainingImpl::PpOcrV6MediumDetTrainingImpl(std::span<const std::byte> deployment_weights)
+    : PpOcrV6MediumDetTrainingImpl() {
+  initialize_medium_detector_from_deployment(*this, deployment_weights);
+}
+PpOcrV6MediumDetTrainingImpl::~PpOcrV6MediumDetTrainingImpl() = default;
+DetectionTrainingOutput PpOcrV6MediumDetTrainingImpl::forward(const Tensor& images) {
+  return train_detector(*impl_, images, is_training());
+}
+Tensor PpOcrV6MediumDetTrainingImpl::detect(const Tensor& images) {
   return evaluate_detector(*impl_, images, is_training());
 }
 

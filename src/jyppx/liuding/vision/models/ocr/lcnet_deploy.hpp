@@ -40,6 +40,33 @@ inline constexpr std::array<BlockSpec, 13> kSmallDetBlocks{{
     {384, 384, 1, 163, 164, 165},
 }};
 
+inline constexpr std::array<BlockSpec, 13> kMediumDetBlocks{{
+    {128, 128, 1, 177, 178, 179, 7, 8},
+    {128, 128, 1, 181, 182, 183},
+    {128, 256, 2, 184, 185, 186, -1, -1, 2},
+    {256, 256, 1, 188, 189, 190, 20, 21},
+    {256, 256, 1, 192, 193, 194},
+    {256, 512, 2, 195, 196, 197, -1, -1, 2},
+    {512, 512, 1, 199, 200, 201, 33, 34},
+    {512, 512, 1, 203, 204, 205},
+    {512, 512, 1, 207, 208, 209, 43, 44},
+    {512, 512, 1, 211, 212, 213},
+    {512, 896, 2, 214, 215, 216, -1, -1, 2},
+    {896, 896, 1, 218, 219, 220, 56, 57},
+    {896, 896, 1, 222, 223, 224},
+}};
+
+struct MediumDetPaddleIds {
+  static constexpr int stem = 171;
+  static constexpr int head = 241;
+  static constexpr std::array lateral{64, 77, 91, 105};
+  static constexpr int input_projection(int stage) { return 225 + 2 * stage; }
+  static constexpr int output_projection(int stage) { return 233 + 2 * stage; }
+  static constexpr int intracl(int stage) { return 119 + 11 * stage; }
+  static constexpr int intracl_norm(int stage) { return 102 + stage; }
+  static constexpr int downsample(int stage) { return 84 + 14 * stage; }
+};
+
 struct Block {
   Block(torch::nn::Module& module, BoundState& state, const BlockSpec& spec)
       : residual(spec.height_stride == 1 && spec.width_stride == 1 &&

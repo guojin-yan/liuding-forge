@@ -128,12 +128,27 @@ class PpOcrV6TinyPipeline final {
                      const Device& device = Device(torch::kCPU),
                      const OcrOptions& options = {});
 
+  /** @brief Runs a native medium detector checkpoint in evaluation mode. */
+  PpOcrV6TinyPipeline(PpOcrV6MediumDetTraining detector, OcrRecognizer recognizer,
+                     std::span<const std::byte> dictionary,
+                     const Device& device = Device(torch::kCPU),
+                     const OcrOptions& options = {});
+  PpOcrV6TinyPipeline(PpOcrV6MediumDetTraining detector, PpOcrV6SmallRecTraining recognizer,
+                     std::span<const std::byte> dictionary,
+                     const Device& device = Device(torch::kCPU),
+                     const OcrOptions& options = {});
+  PpOcrV6TinyPipeline(PpOcrV6MediumDetTraining detector, PpOcrV6MediumRecTraining recognizer,
+                     std::span<const std::byte> dictionary,
+                     const Device& device = Device(torch::kCPU),
+                     const OcrOptions& options = {});
+
   /** @brief Returns text in reading order, optionally split at recognized word boundaries. */
   std::vector<OcrLine> recognize(const Tensor& rgb_image);
 
  private:
   using PageDetector = std::variant<PpOcrV6TinyDet, PpOcrV6TinyDetTraining, PpOcrV6SmallDet,
-                                    PpOcrV6SmallDetTraining, PpOcrV6MediumDet>;
+                                    PpOcrV6SmallDetTraining, PpOcrV6MediumDet,
+                                    PpOcrV6MediumDetTraining>;
   using RecognizerModel = std::variant<PpOcrV6TinyRec, PpOcrV6TinyRecTraining,
                                        PpOcrV6SmallRecTraining, PpOcrV6MediumRecTraining>;
   using Dictionary = std::variant<PpOcrV6TinyDictionary, PpOcrV6SmallDictionary>;

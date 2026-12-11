@@ -358,6 +358,10 @@ TEST(PpOcrTiny, DetectionTraining) {
 TEST(PpOcrSmall, DetectionTraining) {
   verify_detection_training<PpOcrV6SmallDetTraining>(342);
 }
+
+TEST(PpOcrMedium, DetectionTraining) {
+  verify_detection_training<PpOcrV6MediumDetTraining>(501);
+}
 #endif
 
 #ifdef JYPPX_TEST_OCR_REFERENCE
@@ -469,6 +473,34 @@ TEST(PpOcrSmall, DetectorReference) {
 
 TEST(PpOcrMedium, DetectorReference) {
   verify_detector_reference<PpOcrV6MediumDet>(std::filesystem::current_path(), 257, 4, 64 * 1024 * 1024);
+}
+
+TEST(PpOcrMedium, DetectorTrainingInitialization) {
+  at::set_num_threads(1);
+  const torch::NoGradGuard guard;
+  const auto weights = read("detector.pdiparams", 64 * 1024 * 1024);
+  PpOcrV6MediumDet deployment(weights);
+  PpOcrV6MediumDetTraining training(weights);
+  ASSERT_TRUE(training->is_training());
+  EXPECT_EQ(training->named_parameters().size(), 501);
+  EXPECT_EQ(training->named_buffers().size(), 366);
+  training->eval();
+
+  const auto fixture = read("detector_forward.safetensors");
+  const interop::SafeTensorsView outputs(fixture);
+  const auto check_transfer = [&](const Tensor& image) {
+    const auto expected = deployment->forward(image);
+    const auto actual = training->detect(image);
+    EXPECT_TRUE(torch::allclose(actual, expected, 2e-4, 2e-5))
+        << (actual - expected).abs().max().item<double>();
+    EXPECT_TRUE(torch::equal(actual > 0.2, expected > 0.2));
+  };
+  check_transfer(reference(outputs, "input_64", {2, 3, 64, 96}));
+  const auto& tensors = outputs.directory().tensors;
+  if (std::any_of(tensors.begin(), tensors.end(), [](const auto& field) {
+        return field.name == "real_input";
+      }))
+    check_transfer(reference(outputs, "real_input", {1, 3, 384, 640}));
 }
 
 TEST(PpOcrSmall, DetectorTrainingInitialization) {

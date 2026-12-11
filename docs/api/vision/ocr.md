@@ -89,7 +89,7 @@ liuding-forge-vision ocr-eval --manifest pages.json --det-weights det/inference.
 
 ## 训练、续训与评估
 
-识别使用 `PpOcrV6TinyRecTraining`、`PpOcrV6SmallRecTraining` 或 `PpOcrV6MediumRecTraining` 的 CTC 和 NRTR 两项监督。检测使用 `PpOcrV6TinyDetTraining` 或 `PpOcrV6SmallDetTraining` 的 DB 主头与三个辅助头，两者共用 `ppocrv6_det_loss`。命令行支持从随机初态训练 FP32 Adam，使用固定尺寸和按 seed/epoch 洗牌。官方数据增强和完整训练配方仍需单独验证。
+识别使用 `PpOcrV6TinyRecTraining`、`PpOcrV6SmallRecTraining` 或 `PpOcrV6MediumRecTraining` 的 CTC 和 NRTR 两项监督。`PpOcrV6TinyDetTraining`、`PpOcrV6SmallDetTraining` 和 `PpOcrV6MediumDetTraining` 的 DB 主头与三个辅助头共用 `ppocrv6_det_loss`。命令行支持从随机初态训练 FP32 Adam，使用固定尺寸和按 seed/epoch 洗牌。官方数据增强和完整训练配方仍需单独验证。
 
 ### Medium
 
@@ -103,7 +103,15 @@ liuding-forge-vision ocr-val --recipe medium-val.json --checkpoint last.checkpoi
 
 固定识别训练权重共 232,651,336 字节。导入覆盖 441 个官方浮点状态，其中 39 项转置，一项仅取标签长度合同所需的前 26 个位置，原生 BatchNorm 的 61 个计数器从零开始。 [官方训练权重](https://paddle-model-ecology.bj.bcebos.com/paddlex/official_pretrained_model/PP-OCRv6_medium_rec_pretrained.pdparams)
 
-Medium 检测部署由 PPLCNetV4、含八个融合深度卷积投影的 RepLKPAN、四个 IntraCL 和 DB 收缩头组成。用 `PpOcrV6MediumDet` 或 `create_ppocrv6_medium_det` 加载固定部署权重。检测评估模板为 `recipes/vision/suite/ppocrv6-medium-det-val.json`，给 `ocr-val` 提供 `--weights`。固定发布页列有部署包，训练权重链接为空，medium 检测当前资格限于部署及评估。 [固定发布页](https://github.com/PaddlePaddle/PaddleOCR/blob/b03f46425e8ff4442b268ce449e3eef758146cd4/docs/version3.x/module_usage/text_detection.md) · [官方检测部署包](https://paddle-model-ecology.bj.bcebos.com/paddlex/official_inference_model/paddle3.0.0/PP-OCRv6_medium_det_infer.tar)
+Medium 检测训练使用 `recipes/vision/suite/ppocrv6-medium-det.json` 和 `ppocrv6_medium_det`。`PpOcrV6MediumDetTraining` 包含 PPLCNetV4、八组可重参数化 RepLKPAN 投影、四个 IntraCL、DB 主头与三个辅助头。可从随机初态训练，或通过 `--init-weights` 使用固定 Paddle 部署权重微调。导入将融合卷积映射到展开的训练图，额外卷积分支从零开始，七个训练专用 DB 概率头复制主收缩头的初值。官方固定发布页提供部署权重，本地展开使用合成的分支、BatchNorm 和辅助头初值。 [官方检测训练配方](https://github.com/PaddlePaddle/PaddleOCR/blob/b03f46425e8ff4442b268ce449e3eef758146cd4/configs/det/PP-OCRv6/PP-OCRv6_medium_det.yml) · [固定发布页](https://github.com/PaddlePaddle/PaddleOCR/blob/b03f46425e8ff4442b268ce449e3eef758146cd4/docs/version3.x/module_usage/text_detection.md)
+
+微调配方可设 `"det_freeze_bn_stats": true` 固定 BatchNorm 统计量，并继续训练仿射参数。选择较低的学习率时应同步调整调度选项。检查点保留训练游标、Adam、随机数，以及配方启用的 EMA。检测评估模板为 `recipes/vision/suite/ppocrv6-medium-det-val.json`，接受 `--checkpoint` 或 `--weights`。`ocr` 和 `ocr-eval` 接受 `--det-model ppocrv6_medium_det --det-checkpoint`。`PpOcrV6MediumDet` 和 `create_ppocrv6_medium_det` 加载融合部署权重。 [官方检测部署包](https://paddle-model-ecology.bj.bcebos.com/paddlex/official_inference_model/paddle3.0.0/PP-OCRv6_medium_det_infer.tar)
+
+```powershell
+liuding-forge-vision ocr-train --recipe medium-det-finetune.json --init-weights medium_det/inference.pdiparams --steps 24 --checkpoint det-pause.checkpoint
+liuding-forge-vision ocr-train --recipe medium-det-finetune.json --resume det-pause.checkpoint --steps 40 --checkpoint det-last.checkpoint
+liuding-forge-vision ocr-val --recipe medium-det-val.json --checkpoint det-last.checkpoint --output detection.json
+```
 
 官方参考为 PaddleOCR v3.7.0，提交 `b03f46425e8ff4442b268ce449e3eef758146cd4`。上游源码和 PaddlePaddle 的 medium 模型卡均声明 Apache-2.0。固定输入如下。 [上游许可](https://github.com/PaddlePaddle/PaddleOCR/blob/b03f46425e8ff4442b268ce449e3eef758146cd4/LICENSE) · [识别模型卡](https://huggingface.co/PaddlePaddle/PP-OCRv6_medium_rec/tree/e5a92bcbc5cc1b494628e458d267778f0704fd7c) · [检测模型卡](https://huggingface.co/PaddlePaddle/PP-OCRv6_medium_det/tree/8e0f56fb2ef86b461d99cfc7ac5c137738985f61)
 
@@ -118,7 +126,7 @@ Medium 检测部署由 PPLCNetV4、含八个融合深度卷积投影的 RepLKPAN
 
 small 检测训练在 `"task":"det"` 的配方中指定 `"det_model":"ppocrv6_small_det"`。small 配方可使用 PaddleOCR v3.7.0 的 Adam 耦合 L2 系数 `1e-5` 和 EMA 衰减上限 `0.9997`。`ocr-train --resume` 要求配方、模型和训练图像身份一致。独立检测评估使用相同模型标识，可加载 small 检查点或固定部署权重，small DB 框阈值为 `0.45`。从随机初态训练 small 时使用 `ocr-train`，续训使用原生检查点。 [官方 small 训练配方](https://github.com/PaddlePaddle/PaddleOCR/blob/b03f46425e8ff4442b268ce449e3eef758146cd4/configs/det/PP-OCRv6/PP-OCRv6_small_det.yml)
 
-tiny 和 small 训练的主头与辅助头使用 PaddleOCR v3.7.0 的二值化算式 `1 / (1 + exp(-50 * (shrink - threshold)))`。旧检查点仍可加载，续训后新增更新使用此算式。 [固定 DB 头源码](https://github.com/PaddlePaddle/PaddleOCR/blob/b03f46425e8ff4442b268ce449e3eef758146cd4/ppocr/modeling/heads/det_db_head.py)
+三种容量的检测训练均在主头与辅助头使用 PaddleOCR v3.7.0 的二值化算式 `1 / (1 + exp(-50 * (shrink - threshold)))`。旧检查点仍可加载，续训后新增更新使用此算式。 [固定 DB 头源码](https://github.com/PaddlePaddle/PaddleOCR/blob/b03f46425e8ff4442b268ce449e3eef758146cd4/ppocr/modeling/heads/det_db_head.py)
 
 ```powershell
 liuding-forge-vision ocr-train --recipe small-train.json --checkpoint pause.checkpoint --steps 500
