@@ -16,6 +16,7 @@
 #include <ATen/ops/_foreach_mul.h>
 #include <ATen/Context.h>
 #include <ATen/Parallel.h>
+#include <torch/nn/modules/batchnorm.h>
 #include <torch/optim/adam.h>
 #include <torch/serialize/archive.h>
 #include <torch/version.h>
@@ -156,6 +157,7 @@ struct Recipe {
   std::optional<double> paddle_ema_decay;
   bool multi_scale_recognition;
   bool freeze_recognition_backbone;
+  bool freeze_detection_bn_stats;
 
   Json identity() const {
     Json result{{"task", recognition ? "rec" : "det"},
@@ -172,6 +174,7 @@ struct Recipe {
     if (small_recognizer) result["rec_model"] = o::ppocrv6_small_rec_name;
     if (multi_scale_recognition) result["rec_sampling"] = "multi_scale";
     if (freeze_recognition_backbone) result["rec_freeze_backbone"] = true;
+    if (freeze_detection_bn_stats) result["det_freeze_bn_stats"] = true;
     if (nrtr_mode == o::PpOcrV6TinyNrtrMode::paddle) result["nrtr_mode"] = "paddle";
     if (nrtr_mode == o::PpOcrV6TinyNrtrMode::paddle_3_7) result["nrtr_mode"] = "paddle_3_7";
     if (l2 != 0) result["l2"] = l2;
@@ -227,7 +230,7 @@ Recipe parse_recipe(const fs::path& path, const Json& json, bool training) {
                 "height", "width", "batch", "epochs", "seed", "learning_rate",
                 "l2", "ctc_l2", "ctc_hidden_l2", "nrtr_mode", "lr_schedule",
                 "warmup_epochs", "paddle_ema_decay", "det_model", "rec_model",
-                "rec_sampling", "rec_freeze_backbone"});
+                "rec_sampling", "rec_freeze_backbone", "det_freeze_bn_stats"});
   const auto task = json.at("task").get<std::string>();
   if (json.at("schema_version") != 1 || (task != "rec" && task != "det"))
     throw j::InvalidArgument("Unsupported OCR recipe version or task");
@@ -249,6 +252,7 @@ Recipe parse_recipe(const fs::path& path, const Json& json, bool training) {
     throw j::InvalidArgument("OCR warmup_epochs requires paddle_cosine");
   const bool rec = task == "rec";
   const bool small_rec = parse_small_recognizer(json);
+  const bool small_det = parse_small_detector(json);
   const auto sampling = json.find("rec_sampling");
   if (sampling != json.end() &&
       (!small_rec || (*sampling != "fixed" && *sampling != "multi_scale")))
@@ -257,6 +261,9 @@ Recipe parse_recipe(const fs::path& path, const Json& json, bool training) {
   const auto freeze_backbone = json.find("rec_freeze_backbone");
   if (freeze_backbone != json.end() && (!small_rec || !freeze_backbone->is_boolean()))
     throw j::InvalidArgument("OCR rec_freeze_backbone requires small recognition and a boolean");
+  const auto freeze_bn = json.find("det_freeze_bn_stats");
+  if (freeze_bn != json.end() && (!small_det || !freeze_bn->is_boolean()))
+    throw j::InvalidArgument("OCR det_freeze_bn_stats requires small detection and a boolean");
   if (!rec && json.contains("dictionary"))
     throw j::InvalidArgument("Detection recipe takes no dictionary");
   if (!rec && json.contains("nrtr_mode"))
@@ -285,7 +292,7 @@ Recipe parse_recipe(const fs::path& path, const Json& json, bool training) {
   const auto dictionary_path =
       rec ? resolve(base, json.at("dictionary")) : fs::path{};
   Recipe recipe{rec,
-                parse_small_detector(json),
+                small_det,
                 small_rec,
                 resolve(base, json.at("manifest")),
                 dictionary_path,
@@ -305,7 +312,8 @@ Recipe parse_recipe(const fs::path& path, const Json& json, bool training) {
                 nrtr_mode,
                 parse_paddle_ema_decay(json),
                 multi_scale_rec,
-                freeze_backbone != json.end() && freeze_backbone->get<bool>()};
+                freeze_backbone != json.end() && freeze_backbone->get<bool>(),
+                freeze_bn != json.end() && freeze_bn->get<bool>()};
   const auto dimension = [&](const char* key, int default_value) {
     const auto value =
         json.value(key, static_cast<std::uint64_t>(default_value));
@@ -1050,13 +1058,18 @@ Json train(const fs::path& path, const Json& specification,
            const fs::path& initial_weights, std::uint64_t steps,
            const fs::path& output) {
   const auto recipe = parse_recipe(path, specification, true);
+  const bool supports_initial_weights = recipe.recognition
+      ? recipe.nrtr_mode == o::PpOcrV6TinyNrtrMode::paddle_3_7
+      : recipe.small_detector;
   if (!initial_weights.empty() &&
-      (!resume.empty() || recipe.nrtr_mode != o::PpOcrV6TinyNrtrMode::paddle_3_7)) {
+      (!resume.empty() || !supports_initial_weights)) {
     throw j::InvalidArgument(
-        "OCR --init-weights requires a paddle_3_7 recognition recipe without --resume");
+        "OCR --init-weights requires a paddle_3_7 recognition recipe or ppocrv6_small_det without --resume");
   }
   if (recipe.freeze_recognition_backbone && initial_weights.empty() && resume.empty())
     throw j::InvalidArgument("OCR rec_freeze_backbone requires --init-weights or --resume");
+  if (recipe.freeze_detection_bn_stats && initial_weights.empty() && resume.empty())
+    throw j::InvalidArgument("OCR det_freeze_bn_stats requires --init-weights or --resume");
   const auto data = load_dataset(recipe, output);
   require_distinct_output(checkpoint, path);
   require_distinct_output(checkpoint, recipe.manifest);
@@ -1097,22 +1110,36 @@ Json train(const fs::path& path, const Json& specification,
     model = rec.ptr();
   } else {
     if (recipe.small_detector)
-      det = o::PpOcrV6SmallDetTraining();
+      det = initial_weights.empty()
+          ? o::PpOcrV6SmallDetTraining()
+          : o::PpOcrV6SmallDetTraining(bytes(read(
+                initial_weights, o::ppocrv6_small_det_weights_bytes)));
     else
       det = o::PpOcrV6TinyDetTraining();
     model = std::visit([](auto& detector) -> Module { return detector.ptr(); }, det);
   }
   model->to(recipe.device);
   model->train();
+  if (recipe.freeze_detection_bn_stats) {
+    for (const auto& entry : model->named_modules()) {
+      if (auto norm = std::dynamic_pointer_cast<torch::nn::BatchNorm2dImpl>(entry.value()))
+        norm->eval();
+    }
+  }
   if (recipe.freeze_recognition_backbone)
     freeze_small_recognition_backbone(model);
   auto optimizer = make_optimizer(model, recipe);
   std::optional<PaddleDetectionEma> ema;
   std::uint64_t start = 0;
   Json initialization;
-  if (!initial_weights.empty())
-    initialization = recipe.small_recognizer ? o::ppocrv6_small_rec_training_weights_sha256
-                                             : o::ppocrv6_tiny_rec_training_weights_sha256;
+  if (!initial_weights.empty()) {
+    if (!recipe.recognition)
+      initialization = o::ppocrv6_small_det_weights_sha256;
+    else
+      initialization = recipe.small_recognizer
+          ? o::ppocrv6_small_rec_training_weights_sha256
+          : o::ppocrv6_tiny_rec_training_weights_sha256;
+  }
   if (!resume.empty()) {
     Checkpoint saved(resume, recipe.small_recognizer);
     if (saved.metadata.at("recipe") != identity ||

@@ -414,6 +414,35 @@ TEST(PpOcrSmall, DetectorReference) {
   verify_detector_reference<PpOcrV6SmallDet>(std::filesystem::current_path());
 }
 
+TEST(PpOcrSmall, DetectorTrainingInitialization) {
+  const auto weights = read("detector.pdiparams");
+  const auto fixture = read("detector_forward.safetensors");
+  const interop::SafeTensorsView outputs(fixture);
+  at::set_num_threads(1);
+  PpOcrV6SmallDetTraining training(weights);
+  ASSERT_TRUE(training->is_training());
+  training->eval();
+  ASSERT_EQ(training->named_parameters().size(), 342);
+  ASSERT_EQ(training->named_buffers().size(), 258);
+  torch::NoGradGuard guard;
+  for (const auto [height, width] :
+       std::array<std::pair<std::int64_t, std::int64_t>, 3>{{
+           {32, 32}, {64, 96}, {128, 160}}}) {
+    const auto suffix = std::to_string(height);
+    const auto images = reference(outputs, "input_" + suffix, {2, 3, height, width});
+    const auto expected = reference(outputs, "output_" + suffix, {2, 1, height, width});
+    const auto actual = training->detect(images);
+    ASSERT_EQ(actual.sizes(), expected.sizes());
+    EXPECT_TRUE(torch::allclose(actual, expected, 2e-4, 2e-5))
+        << height << "x" << width << " max_abs="
+        << (actual - expected).abs().max().item<double>();
+    EXPECT_TRUE(torch::equal(actual > 0.2, expected > 0.2));
+  }
+  auto corrupt = weights;
+  corrupt.back() ^= std::byte{1};
+  EXPECT_THROW(PpOcrV6SmallDetTrainingImpl{corrupt}, CompatibilityError);
+}
+
 TEST(PpOcrTiny, TrainingLossReference) {
   at::set_num_threads(1);
   const auto fixture = read("training_loss.safetensors");

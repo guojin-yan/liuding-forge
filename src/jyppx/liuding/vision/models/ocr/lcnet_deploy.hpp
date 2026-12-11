@@ -8,6 +8,8 @@
 
 #include <torch/nn/modules/conv.h>
 
+#include <array>
+
 namespace jyppx::liuding::models::ocr::detail {
 
 struct BlockSpec {
@@ -21,6 +23,22 @@ struct BlockSpec {
   int excite = -1;
   std::int64_t width_stride = 1;
 };
+
+inline constexpr std::array<BlockSpec, 13> kSmallDetBlocks{{
+    {48, 48, 1, 118, 119, 120, 7, 8},
+    {48, 48, 1, 122, 123, 124},
+    {48, 96, 2, 125, 126, 127, -1, -1, 2},
+    {96, 96, 1, 129, 130, 131, 20, 21},
+    {96, 96, 1, 133, 134, 135},
+    {96, 192, 2, 136, 137, 138, -1, -1, 2},
+    {192, 192, 1, 140, 141, 142, 33, 34},
+    {192, 192, 1, 144, 145, 146},
+    {192, 192, 1, 148, 149, 150, 43, 44},
+    {192, 192, 1, 152, 153, 154},
+    {192, 384, 2, 155, 156, 157, -1, -1, 2},
+    {384, 384, 1, 159, 160, 161, 56, 57},
+    {384, 384, 1, 163, 164, 165},
+}};
 
 struct Block {
   Block(torch::nn::Module& module, BoundState& state, const BlockSpec& spec)

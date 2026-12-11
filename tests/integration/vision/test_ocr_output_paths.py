@@ -5,6 +5,7 @@
 """Verify OCR recipe and output-path validation through the public CLI."""
 
 import argparse
+import hashlib
 import json
 import math
 import os
@@ -18,6 +19,7 @@ from test_workflow import png
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cli", type=Path, required=True)
+    parser.add_argument("--small-det-weights", type=Path)
     args = parser.parse_args()
     cli = args.cli.resolve()
     env = dict(os.environ, OMP_NUM_THREADS="1", MKL_NUM_THREADS="1")
@@ -137,6 +139,9 @@ def main():
             reject(training, "det.json", output)
         reject(training, "rec.json", "dict.txt")
         reject([*training, "--init-weights", "init.pdparams"], "rec.json", "init-alias.pdparams")
+        result = run(*training, "--recipe", "det.json", "--init-weights", "init.pdparams")
+        assert result.returncode != 0 and "requires a paddle_3_7 recognition recipe or ppocrv6_small_det" in result.stdout
+        assert not (root / "rejected.checkpoint").exists()
         reject(["ocr-train", "--checkpoint", "init-alias.pdparams", "--steps", "1",
                 "--init-weights", "init.pdparams"], "rec.json", "rejected-report.json")
         reject(["ocr-val", "--weights", "init.pdparams"], "rec.json", "init-alias.pdparams")
@@ -205,6 +210,42 @@ def main():
         assert (root / "ema-continuous-val.json").read_bytes() == (root / "ema-resumed-val.json").read_bytes()
         small = dict(scheduled, det_model="ppocrv6_small_det", l2=1e-5, paddle_ema_decay=.9997)
         write("small.json", small)
+        if args.small_det_weights:
+            small_det_weights = args.small_det_weights.resolve()
+            weight_digest = hashlib.sha256(small_det_weights.read_bytes()).hexdigest()
+            assert weight_digest == "5043d4ccc8d63402ccea8feefcee4db57077431a873e78d2191836a178a492da"
+            write("small-frozen-det.json", dict(small, det_freeze_bn_stats=True))
+            result = run(*training, "--recipe", "small-frozen-det.json")
+            assert result.returncode != 0 and "OCR det_freeze_bn_stats requires --init-weights or --resume" in result.stdout
+            result = run("ocr-train", "--recipe", "small-frozen-det.json", "--checkpoint",
+                         "small-initialized.checkpoint", "--init-weights",
+                         str(small_det_weights), "--steps", "1",
+                         "--output", "small-initialized.json")
+            assert result.returncode == 0, result.stdout
+            initialized = json.loads((root / "small-initialized.json").read_bytes())
+            assert initialized["updates"] == 1 and initialized["recipe"]["det_freeze_bn_stats"]
+            assert initialized["initial_weights_sha256"] == weight_digest
+            result = run(*training, "--recipe", "small.json", "--resume", "small-initialized.checkpoint")
+            assert result.returncode != 0 and "OCR resume requires the same recipe" in result.stdout
+            result = run("ocr-train", "--recipe", "small-frozen-det.json", "--checkpoint",
+                         "small-initialized.checkpoint", "--resume",
+                         "small-initialized.checkpoint", "--steps", "2",
+                         "--output", "small-init-resumed.json")
+            assert result.returncode == 0, result.stdout
+            resumed = json.loads((root / "small-init-resumed.json").read_bytes())
+            assert resumed["completed"] and resumed["next_step"] == 3
+            assert resumed["initial_weights_sha256"] == weight_digest
+            result = run("ocr-train", "--recipe", "small-frozen-det.json", "--checkpoint",
+                         "small-init-continuous.checkpoint", "--init-weights", str(small_det_weights),
+                         "--steps", "3", "--output", "small-init-continuous.json")
+            assert result.returncode == 0, result.stdout
+            full = json.loads((root / "small-init-continuous.json").read_bytes())
+            assert full == dict(resumed, updates=3), (full, resumed)
+            response = run("ocr-val", "--recipe", "small.json", "--checkpoint",
+                           "small-initialized.checkpoint", "--output", "small-init-resumed-val.json")
+            assert response.returncode == 0, response.stdout
+            metrics = json.loads((root / "small-init-resumed-val.json").read_bytes())
+            assert metrics["task"] == "det" and metrics["samples"] == 2
         scheduled_run("small-warmup", 1, recipe="small.json")
         small_full = scheduled_run("small-full", 3, recipe="small.json")
         small_resumed = scheduled_run("small-resumed", 2, resume="small-warmup", recipe="small.json")

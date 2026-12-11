@@ -18,6 +18,8 @@
 
 - PP-OCRv6 small 检测器支持原生 DB 训练、Adam 与 EMA 检查点续训及检测评估。
 
+- PP-OCRv6 small 检测训练支持使用固定 Paddle 部署权重微调，可冻结 BatchNorm 运行统计量并继续训练其仿射参数。该选项及初始化权重身份随检查点保存。
+
 - OCR 整页推理和评估支持用固定 PP-OCRv6 small 部署检测权重搭配 tiny 识别器。
 
 - PP-OCRv6 tiny 在 CPU 整页推理中直接计算检测器首层池化值，省去大画布的临时索引。

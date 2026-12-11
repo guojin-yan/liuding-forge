@@ -1130,6 +1130,21 @@ if(TARGET jyppx::liuding::models_ocr)
         add_test(NAME PpOcrSmallDetectorReference
             COMMAND jyppx_test_ppocrv6_tiny_rec --gtest_filter=PpOcrSmall.DetectorReference
             WORKING_DIRECTORY "${JYPPX_LIUDING_OCR_SMALL_DET_REFERENCE_DIR}")
+        add_test(NAME PpOcrSmallDetectorTrainingInitialization
+            COMMAND jyppx_test_ppocrv6_tiny_rec
+                --gtest_filter=PpOcrSmall.DetectorTrainingInitialization
+            WORKING_DIRECTORY "${JYPPX_LIUDING_OCR_SMALL_DET_REFERENCE_DIR}")
+        set_tests_properties(PpOcrSmallDetectorTrainingInitialization PROPERTIES
+            LABELS "models_ocr;reference;cpu")
+        if(TARGET jyppx_vision_cli AND Python3_Interpreter_FOUND AND JYPPX_LIUDING_OCR_OPENCV)
+            add_test(NAME PpOcrSmallDetectorTrainingInitializationCli
+                COMMAND "${Python3_EXECUTABLE}" -B
+                    "${PROJECT_SOURCE_DIR}/tests/integration/vision/test_ocr_output_paths.py"
+                    --cli $<TARGET_FILE:jyppx_vision_cli>
+                    --small-det-weights "${JYPPX_LIUDING_OCR_SMALL_DET_REFERENCE_DIR}/detector.pdiparams")
+            set_tests_properties(PpOcrSmallDetectorTrainingInitializationCli PROPERTIES
+                LABELS "vision_tasks;training;integration;cpu;reference" TIMEOUT 300)
+        endif()
     endif()
     if(JYPPX_LIUDING_OCR_REFERENCE_DIR)
         add_test(NAME PpOcrTinyPaddleReference

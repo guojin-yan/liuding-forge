@@ -15,6 +15,9 @@
 namespace jyppx::liuding::models::ocr {
 
 inline constexpr std::string_view ppocrv6_small_det_name = "ppocrv6_small_det";
+inline constexpr std::size_t ppocrv6_small_det_weights_bytes = 9817888;
+inline constexpr std::string_view ppocrv6_small_det_weights_sha256 =
+    "5043d4ccc8d63402ccea8feefcee4db57077431a873e78d2191836a178a492da";
 
 /** @brief PP-OCRv6 small detector using the pinned Paddle deployment weights. */
 class PpOcrV6SmallDetImpl final : public torch::nn::Module {

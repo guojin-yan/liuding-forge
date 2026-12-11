@@ -72,21 +72,6 @@ constexpr std::array<BlockSpec, 13> kTinyBlocks{{
     {160, 160, 1, 155, 156, 157, 56, 57},
     {160, 160, 1, 159, 160, 161},
 }};
-constexpr std::array<BlockSpec, 13> kSmallBlocks{{
-    {48, 48, 1, 118, 119, 120, 7, 8},
-    {48, 48, 1, 122, 123, 124},
-    {48, 96, 2, 125, 126, 127, -1, -1, 2},
-    {96, 96, 1, 129, 130, 131, 20, 21},
-    {96, 96, 1, 133, 134, 135},
-    {96, 192, 2, 136, 137, 138, -1, -1, 2},
-    {192, 192, 1, 140, 141, 142, 33, 34},
-    {192, 192, 1, 144, 145, 146},
-    {192, 192, 1, 148, 149, 150, 43, 44},
-    {192, 192, 1, 152, 153, 154},
-    {192, 384, 2, 155, 156, 157, -1, -1, 2},
-    {384, 384, 1, 159, 160, 161, 56, 57},
-    {384, 384, 1, 163, 164, 165},
-}};
 constexpr std::array<std::size_t, 4> kStageEnds{2, 5, 10, 13};
 
 struct DetectorSpec {
@@ -107,8 +92,8 @@ constexpr DetectorSpec kTiny{
     "853f7ed317d4f2f80de646842e5bbc32f9d39c601562cbe466cda42e4bafb1b1",
     1718055, 108, 16, 64, 5, 162, 9, 6, 166, kTinyBlocks};
 constexpr DetectorSpec kSmall{
-    "5043d4ccc8d63402ccea8feefcee4db57077431a873e78d2191836a178a492da",
-    9817888, 112, 24, 96, 7, 166, 10, 7, 170, kSmallBlocks};
+    ppocrv6_small_det_weights_sha256,
+    ppocrv6_small_det_weights_bytes, 112, 24, 96, 7, 166, 10, 7, 170, detail::kSmallDetBlocks};
 
 Tensor upsample(const Tensor& input, const Tensor& size_source) {
   return torch::upsample_nearest2d(input, {size_source.size(2), size_source.size(3)});

@@ -2,10 +2,14 @@
 // Product: 六丁炼算 (Liuding Forge)
 // Project alias: JYPPX Training Framework
 // Licensed under the Apache License, Version 2.0.
+#include "lcnet_deploy.hpp"
 #include "lcnet_training.hpp"
 
 #include <jyppx/liuding/foundation/error.hpp>
 #include <jyppx/liuding/vision/models/ocr/det_training.hpp>
+#include <jyppx/liuding/vision/models/ocr/ppocrv6_small_det.hpp>
+
+#include <set>
 
 namespace jyppx::liuding::models::ocr {
 namespace {
@@ -14,6 +18,111 @@ using detail::BackboneBlock;
 using detail::ConvNorm;
 using ConvOptions = torch::nn::Conv2dOptions;
 using TransposeOptions = torch::nn::ConvTranspose2dOptions;
+
+void initialize_small_detector_from_deployment(
+    torch::nn::Module& training, std::span<const std::byte> weights) {
+  torch::NoGradGuard guard;
+  const PpOcrV6SmallDet deployment(weights);
+  const auto source = deployment->named_parameters();
+  const auto parameters = training.named_parameters();
+  const auto buffers = training.named_buffers();
+  std::set<std::string> consumed, initialized;
+
+  const auto state = [&](const std::string& name) -> const Tensor& {
+    const auto* field = parameters.find(name);
+    if (!field) field = buffers.find(name);
+    if (!field || !initialized.insert(name).second)
+      throw InternalError("Invalid PP-OCRv6 small detector destination: " + name);
+    return *field;
+  };
+  const auto copy = [](const Tensor& destination, const Tensor& value) {
+    if (destination.sizes() != value.sizes() || destination.scalar_type() != value.scalar_type())
+      throw InternalError("PP-OCRv6 small detector transfer tensor extent mismatch");
+    destination.copy_(value);
+  };
+  const auto transfer = [&](const std::string& to, const std::string& from) {
+    const auto* value = source.find(from);
+    if (!value || !consumed.insert(from).second)
+      throw InternalError("Invalid PP-OCRv6 small detector source: " + from);
+    copy(state(to), *value);
+  };
+  const auto initialize_norm = [&](const std::string& name) {
+    // The new BN has an eval scale of one with LibTorch's default epsilon.
+    state(name + ".weight").fill_(1.F);
+    state(name + ".running_mean").zero_();
+    state(name + ".running_var").fill_(1.F - 1e-5F);
+    state(name + ".num_batches_tracked").zero_();
+  };
+  const auto layer = [](int id) { return "conv2d_" + std::to_string(id); };
+  const auto fused = [&](const std::string& name, int id) {
+    transfer(name + ".conv.weight", layer(id) + ".weight");
+    transfer(name + ".norm.bias", layer(id) + ".bias");
+    initialize_norm(name + ".norm");
+  };
+  const auto quiet_branch = [&](const std::string& name) {
+    state(name + ".conv.weight").zero_();
+    state(name + ".norm.bias").zero_();
+    initialize_norm(name + ".norm");
+  };
+  const auto biased = [&](const std::string& to, const std::string& from) {
+    transfer(to + ".weight", from + ".weight");
+    transfer(to + ".bias", from + ".bias");
+  };
+
+  constexpr std::array stem{"stem_first", "stem_reduce", "stem_expand", "stem_mix", "stem_output"};
+  for (std::size_t i = 0; i < stem.size(); ++i) fused(stem[i], 112 + static_cast<int>(i));
+  for (std::size_t i = 0; i < detail::kSmallDetBlocks.size(); ++i) {
+    const auto& block = detail::kSmallDetBlocks[i];
+    const auto name = "block" + std::to_string(i);
+    fused(name + ".token", block.token);
+    fused(name + ".expand", block.expand);
+    fused(name + ".compress", block.compress);
+    if (block.squeeze >= 0) {
+      biased(name + ".squeeze", layer(block.squeeze));
+      biased(name + ".excite", layer(block.excite));
+    }
+    if (block.height_stride == 1) {
+      // The exported depthwise kernel already includes the residual identity.
+      state(name + ".token_pointwise.weight").fill_(-1.F);
+      state(name + ".token_norm.bias").zero_();
+      initialize_norm(name + ".token_norm");
+    }
+  }
+  for (int i = 0; i < 4; ++i) {
+    const auto name = "pyramid" + std::to_string(i);
+    const auto lateral = 64 + 10 * i;
+    const auto output = lateral + 7;
+    transfer(name + ".lateral.project.weight", layer(lateral) + ".weight");
+    biased(name + ".lateral.reduce", layer(lateral + 1));
+    biased(name + ".lateral.expand", layer(lateral + 2));
+    fused(name + ".origin", 166 + i);
+    for (const auto* branch : {".local", ".dilated", ".dilated_wide"})
+      quiet_branch(name + branch);
+    transfer(name + ".output.project.weight", layer(output) + ".weight");
+    biased(name + ".output.reduce", layer(output + 1));
+    biased(name + ".output.expand", layer(output + 2));
+  }
+  fused("main.shrink.first", 170);
+  biased("main.shrink.up1", "conv2d_transpose_16");
+  state("main.shrink.norm.bias").zero_();
+  initialize_norm("main.shrink.norm");
+  biased("main.shrink.up2", "conv2d_transpose_1");
+
+  // Initialize the seven training-only maps from the main shrink head.
+  constexpr std::string_view shrink = "main.shrink.";
+  for (const auto& fields : {&parameters, &buffers}) {
+    for (const auto& field : *fields) {
+      if (!field.key().starts_with(shrink)) continue;
+      const auto suffix = field.key().substr(shrink.size());
+      for (const auto* name : {"main.threshold.", "aux_p4.shrink.", "aux_p4.threshold.",
+                               "aux_p3.shrink.", "aux_p3.threshold.",
+                               "aux_p2.shrink.", "aux_p2.threshold."})
+        copy(state(name + suffix), field.value());
+    }
+  }
+  if (consumed.size() != source.size() || initialized.size() != parameters.size() + buffers.size())
+    throw InternalError("Incomplete PP-OCRv6 small detector transfer");
+}
 
 struct PyramidProjection : torch::nn::Module {
   PyramidProjection(ConvOptions options, std::int64_t channels)
@@ -255,6 +364,11 @@ Tensor PpOcrV6TinyDetTrainingImpl::detect(const Tensor& images) {
 }
 
 PpOcrV6SmallDetTrainingImpl::PpOcrV6SmallDetTrainingImpl() : impl_(std::make_unique<Impl>(*this, true)) {}
+PpOcrV6SmallDetTrainingImpl::PpOcrV6SmallDetTrainingImpl(
+    std::span<const std::byte> deployment_weights)
+    : PpOcrV6SmallDetTrainingImpl() {
+  initialize_small_detector_from_deployment(*this, deployment_weights);
+}
 PpOcrV6SmallDetTrainingImpl::~PpOcrV6SmallDetTrainingImpl() = default;
 DetectionTrainingOutput PpOcrV6SmallDetTrainingImpl::forward(const Tensor& images) {
   return train_detector(*impl_, images, is_training());

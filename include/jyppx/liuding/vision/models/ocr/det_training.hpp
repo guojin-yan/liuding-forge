@@ -8,7 +8,9 @@
 #include <jyppx/liuding/nn/model_adapter.hpp>
 
 #include <array>
+#include <cstddef>
 #include <memory>
+#include <span>
 
 namespace jyppx::liuding::models::ocr {
 
@@ -48,6 +50,10 @@ TORCH_MODULE(PpOcrV6TinyDetTraining);
 class PpOcrV6SmallDetTrainingImpl final : public torch::nn::Module {
  public:
   PpOcrV6SmallDetTrainingImpl();
+  /** @brief Initializes from the pinned small deployment detector for fine tuning.
+   * The deployment artifact does not contain the DB threshold or auxiliary heads.
+   */
+  explicit PpOcrV6SmallDetTrainingImpl(std::span<const std::byte> deployment_weights);
   ~PpOcrV6SmallDetTrainingImpl() override;
   DetectionTrainingOutput forward(const Tensor& images);
   Tensor detect(const Tensor& images);

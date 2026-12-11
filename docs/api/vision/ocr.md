@@ -89,6 +89,14 @@ liuding-forge-vision ocr-train --recipe small-train.json --resume pause.checkpoi
 liuding-forge-vision ocr-val --recipe small-test.json --checkpoint last.checkpoint --output metrics.json
 ```
 
+small 检测配方可通过 `ocr-train --init-weights inference.pdiparams` 从固定 Paddle 发布权重开始微调。C++ 入口 `PpOcrV6SmallDetTraining(weights)` 校验整个文件，将融合卷积映射回训练图并构造等效的评估态 BatchNorm。七个训练专用 DB 概率头从主收缩头复制初值，各自参与训练。接受的权重文件为 9,817,888 字节，SHA-256 为 `5043d4ccc8d63402ccea8feefcee4db57077431a873e78d2191836a178a492da`，许可为 Apache-2.0。 [固定模型卡](https://huggingface.co/PaddlePaddle/PP-OCRv6_small_det/tree/106c97591b235f607453300d9fc8c1cad1b25488)
+
+从部署权重微调时，配方可设 `"det_freeze_bn_stats": true`，让 86 个 BatchNorm 层沿用保存的统计量，同时训练仿射参数、卷积和 DB 各头。该选项要求 small 检测配方及 `--init-weights` 或 `--resume`，并参与恢复身份校验。恢复只需原配方和检查点。训练报告和检查点记录 `initial_weights_sha256`。
+
+```powershell
+liuding-forge-vision ocr-train --recipe small-finetune.json --init-weights small_det/inference.pdiparams --checkpoint small-finetune.checkpoint --steps 125
+```
+
 检测训练配方可设 `"paddle_ema_decay": 0.9998`，启用 PaddleOCR v3.7.0 的阈值式 EMA。衰减上限取 `[0,1)`，从零开始累积参数和浮点缓冲区，每次 Adam 更新后使用 `min(上限, (1+step)/(10+step))`，其中 `step` 为该次更新前的已完成步数。检查点保存原模型和未校正的 EMA。续训同时恢复两者，要求配方继续使用相同选项。`ocr-val --checkpoint`、`ocr --det-checkpoint` 和 `ocr-eval --det-checkpoint` 加载经过偏差校正的 EMA 浮点权重，整数 BatchNorm 计数使用原模型的保存值。省略该字段时沿用当前模型权重及旧检查点格式。识别配方不接受该字段。
 
 在同一条 64 步 Paddle 短训轨迹上，使用原权重和 EMA 权重在 128 张独立留出页上分别评估，两者在同一默认 DB 后处理下均未输出检测框。官方完整配方的收敛表现仍需验证。 [PaddleOCR 固定检测配方](https://github.com/PaddlePaddle/PaddleOCR/blob/b03f46425e8ff4442b268ce449e3eef758146cd4/configs/det/PP-OCRv6/PP-OCRv6_tiny_det.yml)

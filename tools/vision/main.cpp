@@ -274,7 +274,7 @@ int Run(const std::vector<std::string>& argv) {
            "--rec-weights rec.pdiparams|rec.pdparams [--device cpu --granularity line|word "
            "--det-model ppocrv6_tiny_det|ppocrv6_small_det --det-resize long-side|paddle-short-side --output metrics.json]\n"
            "  ocr-train --recipe ocr.json --checkpoint last.checkpoint "
-           "[--resume previous.checkpoint | --init-weights recognition.pdparams] "
+           "[--resume previous.checkpoint | --init-weights recognition.pdparams|small_det.pdiparams] "
            "[--steps N --output metrics.json]\n"
            "  ocr-val --recipe ocr-val.json (--checkpoint last.checkpoint | --weights model-weights) [--output metrics.json]\n"
 #endif
