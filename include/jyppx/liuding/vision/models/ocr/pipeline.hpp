@@ -82,6 +82,9 @@ using OcrRecognizer = std::variant<PpOcrV6TinyRec, PpOcrV6TinyRecTraining>;
  */
 class PpOcrV6TinyPipeline final {
  public:
+  using DetectorModel = std::variant<PpOcrV6TinyDet, PpOcrV6TinyDetTraining,
+                                     PpOcrV6SmallDet, PpOcrV6SmallDetTraining>;
+
   PpOcrV6TinyPipeline(std::span<const std::byte> detector_weights,
                        std::span<const std::byte> recognizer_weights,
                        std::span<const std::byte> dictionary,
@@ -102,21 +105,33 @@ class PpOcrV6TinyPipeline final {
                      std::span<const std::byte> dictionary, const Device& device,
                      const OcrOptions& options);
 
+  /** @brief Runs the small recognition training graph in CTC evaluation mode.
+   * Supply the pinned small recognition dictionary with any supported detector.
+   */
+  PpOcrV6TinyPipeline(DetectorModel detector, PpOcrV6SmallRecTraining recognizer,
+                     std::span<const std::byte> dictionary,
+                     const Device& device = Device(torch::kCPU),
+                     const OcrOptions& options = {});
+
   /** @brief Returns text in reading order, optionally split at recognized word boundaries. */
   std::vector<OcrLine> recognize(const Tensor& rgb_image);
 
  private:
-  using DetectorModel = std::variant<PpOcrV6TinyDet, PpOcrV6TinyDetTraining,
-                                     PpOcrV6SmallDet, PpOcrV6SmallDetTraining>;
+  using RecognizerModel = std::variant<PpOcrV6TinyRec, PpOcrV6TinyRecTraining,
+                                       PpOcrV6SmallRecTraining>;
+  using Dictionary = std::variant<PpOcrV6TinyDictionary, PpOcrV6SmallDictionary>;
   PpOcrV6TinyPipeline(const Device& device, const OcrOptions& options,
                      DetectorModel detector, OcrRecognizer recognizer,
+                     std::span<const std::byte> dictionary);
+  PpOcrV6TinyPipeline(const Device& device, const OcrOptions& options,
+                     DetectorModel detector, RecognizerModel recognizer,
                      std::span<const std::byte> dictionary);
 
   OcrOptions options_;
   Device device_;
   DetectorModel detector_;
-  OcrRecognizer recognizer_;
-  PpOcrV6TinyDictionary dictionary_;
+  RecognizerModel recognizer_;
+  Dictionary dictionary_;
 };
 
 }  // namespace jyppx::liuding::models::ocr

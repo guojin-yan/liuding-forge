@@ -800,8 +800,7 @@ struct Checkpoint {
   }
 };
 
-using Detector = std::variant<o::PpOcrV6TinyDet, o::PpOcrV6TinyDetTraining,
-                              o::PpOcrV6SmallDet, o::PpOcrV6SmallDetTraining>;
+using Detector = o::PpOcrV6TinyPipeline::DetectorModel;
 
 Detector load_detector(const fs::path& weights, const fs::path& checkpoint,
                        const Device& device, bool small_detector) {
@@ -867,7 +866,7 @@ o::PpOcrV6TinyPipeline load_pipeline(
     const fs::path& detector_weights, const fs::path& detector_checkpoint,
     const fs::path& recognizer_weights, const fs::path& recognizer_checkpoint,
     const fs::path& dictionary, const std::string& device_name,
-    bool split_words, bool paddle_short_side, bool small_detector) {
+    bool split_words, bool paddle_short_side, bool small_detector, bool small_recognizer) {
   const Device device(device_name);
   if (!device.is_cpu() && !device.is_cuda())
     throw j::InvalidArgument("OCR device must be CPU or CUDA/HIP");
@@ -878,8 +877,13 @@ o::PpOcrV6TinyPipeline load_pipeline(
     options.detection_resize = o::OcrDetectionResize::paddle_short_side;
   if (small_detector) options.box_threshold = 0.45;
   auto detector = load_detector(detector_weights, detector_checkpoint, device, small_detector);
-  auto recognizer = load_recognizer(recognizer_weights, recognizer_checkpoint, device);
   const auto chars = read(dictionary, kMetadataBytes);
+  if (small_recognizer) {
+    auto recognizer = load_small_recognizer(recognizer_weights, recognizer_checkpoint, device);
+    return o::PpOcrV6TinyPipeline(std::move(detector), std::move(recognizer),
+                                  bytes(chars), device, options);
+  }
+  auto recognizer = load_recognizer(recognizer_weights, recognizer_checkpoint, device);
   return std::visit([&](auto& network) {
     using Network = std::decay_t<decltype(network)>;
     if constexpr (std::is_same_v<Network, o::PpOcrV6TinyDet> ||
@@ -994,11 +998,11 @@ Json predict(const fs::path& source, const fs::path& detector_weights,
              const fs::path& recognizer_weights,
              const fs::path& recognizer_checkpoint, const fs::path& dictionary,
              const std::string& device_name, bool split_words,
-             bool paddle_short_side, bool small_detector) {
+             bool paddle_short_side, bool small_detector, bool small_recognizer) {
   auto pipeline = load_pipeline(detector_weights, detector_checkpoint,
                                 recognizer_weights, recognizer_checkpoint,
                                 dictionary, device_name, split_words,
-                                paddle_short_side, small_detector);
+                                paddle_short_side, small_detector, small_recognizer);
   auto lines = Json::array();
   for (const auto& line :
        pipeline.recognize(image(read(source, kImageBytes)))) {
@@ -1014,6 +1018,7 @@ Json predict(const fs::path& source, const fs::path& detector_weights,
   if (split_words) result["granularity"] = "word";
   if (paddle_short_side) result["det_resize"] = "paddle-short-side";
   if (small_detector) result["det_model"] = "ppocrv6_small_det";
+  if (small_recognizer) result["rec_model"] = o::ppocrv6_small_rec_name;
   return result;
 }
 
@@ -1022,12 +1027,12 @@ Json evaluate_pages(
     const fs::path& detector_checkpoint, const fs::path& recognizer_weights,
     const fs::path& recognizer_checkpoint, const fs::path& dictionary,
     const std::string& device, const fs::path& output, bool split_words,
-    bool paddle_short_side, bool small_detector) {
+    bool paddle_short_side, bool small_detector, bool small_recognizer) {
   const auto data = load_dataset(manifest, ManifestKind::pages, output);
   auto pipeline = load_pipeline(detector_weights, detector_checkpoint,
                                 recognizer_weights, recognizer_checkpoint,
                                 dictionary, device, split_words,
-                                paddle_short_side, small_detector);
+                                paddle_short_side, small_detector, small_recognizer);
   DetectionMetrics metrics;
   std::uint64_t exact = 0;
   for (const auto& page : data.entries) {
@@ -1050,6 +1055,7 @@ Json evaluate_pages(
   if (split_words) result["granularity"] = "word";
   if (paddle_short_side) result["det_resize"] = "paddle-short-side";
   if (small_detector) result["det_model"] = "ppocrv6_small_det";
+  if (small_recognizer) result["rec_model"] = o::ppocrv6_small_rec_name;
   return result;
 }
 

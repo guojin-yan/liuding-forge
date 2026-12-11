@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+- PP-OCRv6 small 识别可使用官方训练权重或原生检查点运行整页 OCR，可与 tiny 或 small 检测配对并评估定位及严格转写。
+
 - PP-OCRv6 small 识别微调支持冻结 PPLCNetV4 主干及其 BatchNorm 统计量，训练 CTC 和 NRTR 分支并支持检查点续训。
 
 - PP-OCRv6 small 识别支持可续训的多尺度批次，按画布面积调整各高度的批大小。

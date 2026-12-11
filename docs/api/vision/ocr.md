@@ -10,7 +10,13 @@ liuding-forge-vision ocr --source page.png --det-weights det/inference.pdiparams
 
 结果按读序返回 `lines`。每行含原图像素坐标 `quad`、`detection_score`、UTF-8 `text` 和 `recognition_score`。检测采用 DB，按四边形透视裁切，窄高文本行旋转后送入 CTC 识别器。模型输入为单张原始方向图像。C++ 入口 `PpOcrV6TinyPipeline::recognize` 接收 CPU RGB `uint8[H,W,3]`，可设置 `OcrOptions`。tiny 检测器和识别器均可独立选择固定部署权重或相应本地 checkpoint，使用 `--det-checkpoint` 或 `--rec-checkpoint` 替换对应权重参数。`--rec-weights` 也可直接使用下述固定识别训练权重。
 
-`ocr` 和 `ocr-eval` 可用 `--det-model ppocrv6_small_det --det-weights small_det/inference.pdiparams` 选择 small 部署检测器，搭配 tiny 识别权重或识别 checkpoint 及其字典。small 使用官方 DB 框阈值 `0.45`，输出带有 `"det_model":"ppocrv6_small_det"`。加载 small 训练检查点时，用 `--det-checkpoint` 代替 `--det-weights` 并保留 `--det-model ppocrv6_small_det`。C++ 可将 `PpOcrV6SmallDet` 或评估模式的 `PpOcrV6SmallDetTraining` 传入 `PpOcrV6TinyPipeline`，并在 `OcrOptions` 中指定 `box_threshold = 0.45`。
+`ocr` 和 `ocr-eval` 可用 `--det-model ppocrv6_small_det --det-weights small_det/inference.pdiparams` 选择 small 部署检测器。small 使用官方 DB 框阈值 `0.45`，输出带有 `"det_model":"ppocrv6_small_det"`。加载 small 训练检查点时，用 `--det-checkpoint` 代替 `--det-weights` 并保留 `--det-model ppocrv6_small_det`。C++ 可将 `PpOcrV6SmallDet` 或 `PpOcrV6SmallDetTraining` 传入 `PpOcrV6TinyPipeline`，并在 `OcrOptions` 中指定 `box_threshold = 0.45`。
+
+检测和识别型号可独立选择，默认均为 tiny。选用 `--rec-model ppocrv6_small_rec` 时，提供固定 Paddle 训练权重 `PP-OCRv6_small_rec_pretrained.pdparams` 或原生 `--rec-checkpoint`，并使用 `ppocrv6_dict.txt`。整页识别运行 small 训练图的 CTC 分支，使用 18,710 类的字典和 48 像素高的动态宽度裁片，JSON 记录 `"rec_model":"ppocrv6_small_rec"`。C++ 可向同一个 `PpOcrV6TinyPipeline` 传入 `PpOcrV6SmallRecTraining` 及对应字典。
+
+```shell
+liuding-forge-vision ocr-eval --manifest test.txt --dictionary ppocrv6_dict.txt --det-model ppocrv6_small_det --det-checkpoint det.checkpoint --rec-model ppocrv6_small_rec --rec-checkpoint rec.checkpoint --device cuda --output metrics.json
+```
 
 `ocr` 和 `ocr-eval` 支持 `--granularity word`，C++ 对应 `OcrOptions::granularity = OcrOutputGranularity::word`。默认 `line` 维持行级输出。词级模式使用同一次 CTC 前向中置信度至少 0.5 的内嵌 ASCII 空格切分横向裁片，并把估计的词框投回原图。单个区域最多拆为 16 个词。没有可靠边界、旋转过或几何无效的区域继续按整行返回。成功拆出的词继承原框的检测分数，识别分数按各词保留的 CTC 步计算。CLI 词级结果额外包含 `"granularity":"word"`，其 `lines` 数组仍使用原字段。
 

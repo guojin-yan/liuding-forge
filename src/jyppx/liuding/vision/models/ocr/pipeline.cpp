@@ -494,8 +494,25 @@ PpOcrV6TinyPipeline::PpOcrV6TinyPipeline(
 PpOcrV6TinyPipeline::PpOcrV6TinyPipeline(
     const Device& device, const OcrOptions& options, DetectorModel detector,
     OcrRecognizer recognizer, std::span<const std::byte> dictionary)
+    : PpOcrV6TinyPipeline(device, options, std::move(detector),
+                          std::visit([](auto&& model) -> RecognizerModel { return std::move(model); },
+                                     std::move(recognizer)),
+                          dictionary) {}
+
+PpOcrV6TinyPipeline::PpOcrV6TinyPipeline(
+    DetectorModel detector, PpOcrV6SmallRecTraining recognizer,
+    std::span<const std::byte> dictionary, const Device& device, const OcrOptions& options)
+    : PpOcrV6TinyPipeline(device, options, std::move(detector),
+                          RecognizerModel(std::move(recognizer)), dictionary) {}
+
+PpOcrV6TinyPipeline::PpOcrV6TinyPipeline(
+    const Device& device, const OcrOptions& options, DetectorModel detector,
+    RecognizerModel recognizer, std::span<const std::byte> dictionary)
     : options_(verify_options(options)), device_(device), detector_(std::move(detector)),
-      recognizer_(std::move(recognizer)), dictionary_(dictionary) {
+      recognizer_(std::move(recognizer)),
+      dictionary_(std::holds_alternative<PpOcrV6SmallRecTraining>(recognizer_)
+          ? Dictionary(std::in_place_type<PpOcrV6SmallDictionary>, dictionary)
+          : Dictionary(std::in_place_type<PpOcrV6TinyDictionary>, dictionary)) {
   const auto setup = [&](auto& model) {
     if (!model) throw InvalidArgument("OCR network is empty");
     model->to(device_);
@@ -533,7 +550,9 @@ std::vector<OcrLine> PpOcrV6TinyPipeline::recognize(const Tensor& rgb_image) {
     return regions(shrink, rgb.size(), options_);
   }();
   const auto word_mode = options_.granularity == OcrOutputGranularity::word;
-  const auto space_token = word_mode ? dictionary_.encode(" ").front() : 0;
+  const auto space_token = word_mode ? std::visit([](const auto& dictionary) {
+    return dictionary.encode(" ").front();
+  }, dictionary_) : 0;
   std::vector<OcrLine> output;
   std::vector<bool> recognized;
   std::map<std::size_t, std::vector<OcrLine>> words;
@@ -561,7 +580,9 @@ std::vector<OcrLine> PpOcrV6TinyPipeline::recognize(const Tensor& rgb_image) {
         else
           return model->recognize(batch);
       }, recognizer_);
-      auto decoded = dictionary_.decode(probabilities);
+      auto decoded = std::visit([&](const auto& dictionary) {
+        return dictionary.decode(probabilities);
+      }, dictionary_);
       for (std::size_t j = 0; j < items.size(); ++j) {
         const auto index = items[j].index;
         if (decoded[j].confidence < options_.minimum_recognition_score) continue;

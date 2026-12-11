@@ -74,6 +74,11 @@ def main():
                            "--det-model", "unregistered", "--output", "det-model.json")
             assert response.returncode != 0 and "Unknown OCR detector model" in response.stdout
             assert not (root / "det-model.json").exists()
+            response = run(command, source, "0.png", "--dictionary", "dict.txt",
+                           "--det-weights", "init.pdparams", "--rec-weights", "init.pdparams",
+                           "--rec-model", "unregistered", "--output", "rec-model.json")
+            assert response.returncode != 0 and "Unknown OCR recognition model" in response.stdout
+            assert not (root / "rec-model.json").exists()
         training = ["ocr-train", "--checkpoint", "rejected.checkpoint", "--steps", "1"]
         validation = ["ocr-val", "--checkpoint", "valid.checkpoint"]
 
@@ -153,6 +158,16 @@ def main():
         assert metrics["updates"] == 1 and metrics["completed"], metrics
         checkpoint = root / "valid.checkpoint"
         inputs[checkpoint] = checkpoint.read_bytes()
+
+        write("pages.json", [{"image": "0.png", "boxes": [
+            {"quad": [[8, 12], [50, 12], [50, 33], [8, 33]], "text": "OCR"}
+        ]}])
+        for entrypoint in (("ocr", "--source", "0.png"), ("ocr-eval", "--manifest", "pages.json")):
+            result = run(*entrypoint, "--dictionary", "dict.txt", "--rec-model", "ppocrv6_small_rec",
+                         "--det-checkpoint", "valid.checkpoint", "--rec-checkpoint", "valid.checkpoint",
+                         "--output", "wrong-rec-checkpoint.json")
+            assert result.returncode != 0 and "OCR recognition checkpoint model mismatch" in result.stdout
+            assert not (root / "wrong-rec-checkpoint.json").exists()
 
         for output in ("detection.json", "image-alias.png"):
             reject(validation, "det.json", output)
