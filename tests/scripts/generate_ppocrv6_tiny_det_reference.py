@@ -23,6 +23,10 @@ MODEL_HASHES = {
         "89240f689a4a77aad75ef55a8df0a15c8e1d4980a327d17e58f24bbadde5aeab",
         "5043d4ccc8d63402ccea8feefcee4db57077431a873e78d2191836a178a492da",
     ),
+    "medium": (
+        "0f1a7ec35da36173529c7a60238b7f7919e3831929c3f700ad90ad4896adecd5",
+        "85218d2e3d98f5a21c58b4220627be923a97aee5db3cc71f39536ab31ac53960",
+    ),
 }
 
 
@@ -65,6 +69,17 @@ def main():
         if image is None:
             raise ValueError("Cannot decode OCR pipeline fixture")
         image_rgb = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
+        if args.capacity == "medium":
+            resized = cv2.resize(image, (640, 384)).astype(np.float32)
+            mean = np.array([0.485, 0.456, 0.406], np.float32)
+            std = np.array([0.229, 0.224, 0.225], np.float32)
+            x = np.ascontiguousarray(((resized / np.float32(255) - mean) / std)
+                                     .transpose(2, 0, 1)[None])
+            source.reshape(x.shape)
+            source.copy_from_cpu(x)
+            predictor.run()
+            outputs["real_input"] = x
+            outputs["real_output"] = result.copy_to_cpu()
 
     paddle.enable_static()
     executor = paddle.static.Executor(paddle.CPUPlace())
@@ -72,7 +87,8 @@ def main():
     scope = paddle.static.global_scope()
     ops = json.loads(graph_bytes)["program"]["regions"][0]["blocks"][0]["ops"]
     names = [op["A"][-1] for op in ops if op["#"] == "p"]
-    if len(set(names)) != 162:
+    expected_count = 257 if args.capacity == "medium" else 162
+    if len(names) != expected_count or len(set(names)) != expected_count:
         raise ValueError("Unexpected detector state inventory")
     state = {name: np.array(scope.find_var(name).get_tensor()) for name in names}
     args.output_dir.mkdir(parents=True, exist_ok=True)

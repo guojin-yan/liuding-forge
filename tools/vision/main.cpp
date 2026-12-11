@@ -271,7 +271,8 @@ int Run(const std::vector<std::string>& argv) {
            "  ocr-eval --manifest pages.json --dictionary dict.txt [OCR network and output options]\n"
            "    (--det-weights det.pdiparams | --det-checkpoint det.checkpoint)\n"
            "    (--rec-weights rec.pdiparams|rec.pdparams | --rec-checkpoint rec.checkpoint)\n"
-           "    [--det-model ppocrv6_tiny_det|ppocrv6_small_det --rec-model ppocrv6_tiny_rec|ppocrv6_small_rec]\n"
+           "    [--det-model ppocrv6_tiny_det|ppocrv6_small_det|ppocrv6_medium_det]\n"
+           "    [--rec-model ppocrv6_tiny_rec|ppocrv6_small_rec|ppocrv6_medium_rec]\n"
            "    [--device cpu --granularity line|word --det-resize long-side|paddle-short-side --output result.json]\n"
            "  ocr-train --recipe ocr.json --checkpoint last.checkpoint "
            "[--resume previous.checkpoint | --init-weights recognition.pdparams|small_det.pdiparams] "
@@ -306,12 +307,8 @@ int Run(const std::vector<std::string>& argv) {
     if (det_resize != "long-side" && det_resize != "paddle-short-side")
       throw j::InvalidArgument("OCR det-resize must be long-side or paddle-short-side");
     const bool paddle_short_side = det_resize == "paddle-short-side";
-    if (det_model != "ppocrv6_tiny_det" && det_model != "ppocrv6_small_det")
-      throw j::InvalidArgument("Unknown OCR detector model");
-    const bool small_detector = det_model == "ppocrv6_small_det";
-    if (rec_model != "ppocrv6_tiny_rec" && rec_model != "ppocrv6_small_rec")
-      throw j::InvalidArgument("Unknown OCR recognition model");
-    const bool small_recognizer = rec_model == "ppocrv6_small_rec";
+    const auto detector = vision_ocr_cli::parse_detector_name(det_model);
+    const auto recognizer = vision_ocr_cli::parse_recognizer_name(rec_model);
     if (detector_weights.empty() == detector_checkpoint.empty() ||
         recognizer_weights.empty() == recognizer_checkpoint.empty()) {
       throw j::InvalidArgument("Select exactly one weights file or checkpoint for each OCR network");
@@ -323,10 +320,10 @@ int Run(const std::vector<std::string>& argv) {
         ? vision_ocr_cli::evaluate_pages(source, detector_weights, detector_checkpoint,
                                          recognizer_weights, recognizer_checkpoint,
                                          dictionary, device, Path(output), split_words,
-                                         paddle_short_side, small_detector, small_recognizer)
+                                         paddle_short_side, detector, recognizer)
         : vision_ocr_cli::predict(source, detector_weights, detector_checkpoint,
                                    recognizer_weights, recognizer_checkpoint, dictionary, device,
-                                   split_words, paddle_short_side, small_detector, small_recognizer);
+                                   split_words, paddle_short_side, detector, recognizer);
     Emit(result.dump(2), output);
     return 0;
   }
@@ -398,9 +395,29 @@ int Run(const std::vector<std::string>& argv) {
                       {"requires_external_proposals", false}, {"end_to_end", true},
                       {"native_training", true}, {"pretrained_weights", true},
                       {"reference_qualified", false}, {"quality_qualified", false}});
+    values.push_back({{"architecture", "ppocrv6_medium_det"}, {"task", "ocr"},
+                      {"variant", "medium"}, {"component", "models_ocr"},
+                      {"revision", "native-ppocrv6-medium-det/v1"},
+                      {"input_divisor", 1}, {"fixed_input_size", {0, 0}},
+                      {"minimum_input_size", 1},
+                      {"output_contract", "original_image_quadrilaterals_and_utf8_text"},
+                      {"commands", {"ocr", "ocr-eval", "ocr-val"}},
+                      {"requires_external_proposals", false}, {"end_to_end", true},
+                      {"native_training", false}, {"pretrained_weights", true},
+                      {"reference_qualified", false}, {"quality_qualified", false}});
     values.push_back({{"architecture", "ppocrv6_small_rec"}, {"task", "ocr"},
                       {"variant", "small"}, {"component", "models_ocr"},
                       {"revision", "native-ppocrv6-small-rec-training/v1"},
+                      {"input_divisor", 1}, {"fixed_input_size", {48, 0}},
+                      {"minimum_input_size", 32},
+                      {"output_contract", "text_line_ctc_and_nrtr_training"},
+                      {"commands", {"ocr", "ocr-eval", "ocr-train", "ocr-val"}},
+                      {"requires_external_proposals", false}, {"end_to_end", false},
+                      {"native_training", true}, {"pretrained_weights", true},
+                      {"reference_qualified", false}, {"quality_qualified", false}});
+    values.push_back({{"architecture", "ppocrv6_medium_rec"}, {"task", "ocr"},
+                      {"variant", "medium"}, {"component", "models_ocr"},
+                      {"revision", "native-ppocrv6-medium-rec-training/v1"},
                       {"input_divisor", 1}, {"fixed_input_size", {48, 0}},
                       {"minimum_input_size", 32},
                       {"output_contract", "text_line_ctc_and_nrtr_training"},

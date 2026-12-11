@@ -8,8 +8,14 @@
 #include <filesystem>
 #include <nlohmann/json_fwd.hpp>
 #include <string>
+#include <string_view>
 
 namespace vision_ocr_cli {
+
+enum class Recognizer { tiny, small_capacity, medium };
+enum class DetectorCapacity { tiny, small_capacity, medium };
+Recognizer parse_recognizer_name(std::string_view name);
+DetectorCapacity parse_detector_name(std::string_view name);
 
 void require_distinct_output(const std::filesystem::path& output,
                              const std::filesystem::path& input);
@@ -21,7 +27,7 @@ nlohmann::json predict(const std::filesystem::path& source,
                        const std::filesystem::path& recognizer_checkpoint,
                        const std::filesystem::path& dictionary,
                        const std::string& device, bool split_words,
-                       bool paddle_short_side, bool small_detector, bool small_recognizer);
+                       bool paddle_short_side, DetectorCapacity detector, Recognizer recognizer);
 
 nlohmann::json evaluate_pages(
     const std::filesystem::path& manifest,
@@ -31,7 +37,7 @@ nlohmann::json evaluate_pages(
     const std::filesystem::path& recognizer_checkpoint,
     const std::filesystem::path& dictionary, const std::string& device,
     const std::filesystem::path& output, bool split_words, bool paddle_short_side,
-    bool small_detector, bool small_recognizer);
+    DetectorCapacity detector, Recognizer recognizer);
 
 nlohmann::json train(const std::filesystem::path& recipe,
                      const nlohmann::json& specification,

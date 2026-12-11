@@ -82,6 +82,15 @@ def main():
         training = ["ocr-train", "--checkpoint", "rejected.checkpoint", "--steps", "1"]
         validation = ["ocr-val", "--checkpoint", "valid.checkpoint"]
 
+        medium_det = dict(json.loads((root / "det.json").read_bytes()),
+                          det_model="ppocrv6_medium_det")
+        write("medium-det.json", medium_det)
+        response = run(*training, "--recipe", "medium-det.json")
+        assert response.returncode != 0 and "medium detection requires deployment weights" in response.stdout
+        assert not (root / "rejected.checkpoint").exists()
+        response = run(*validation, "--recipe", "medium-det.json")
+        assert response.returncode != 0 and "medium detection requires pinned deployment weights" in response.stdout
+
         for recipe, field, value, message in (
             ("det.json", "det_model", "unknown", "Unknown OCR detector model"),
             ("rec.json", "det_model", "ppocrv6_small_det", "OCR det_model requires a detection recipe"),
@@ -115,15 +124,15 @@ def main():
         assert not (root / "rejected.checkpoint").exists()
         for name, specification, message in (
             ("tiny-multi.json", dict(json.loads((root / "rec.json").read_bytes()), rec_sampling="multi_scale"),
-             "OCR rec_sampling requires small recognition"),
+             "OCR rec_sampling requires small or medium recognition"),
             ("small-multi-height.json", dict(small_rec, rec_sampling="multi_scale", height=32),
              "OCR multi_scale recognition requires the default 48 x 320 canvas"),
             ("small-multi-width.json", dict(small_rec, rec_sampling="multi_scale", width=256),
              "OCR multi_scale recognition requires the default 48 x 320 canvas"),
             ("tiny-frozen.json", dict(json.loads((root / "rec.json").read_bytes()), rec_freeze_backbone=True),
-             "OCR rec_freeze_backbone requires small recognition"),
+             "OCR rec_freeze_backbone requires small or medium recognition"),
             ("small-frozen-type.json", dict(small_rec, rec_freeze_backbone="true"),
-             "OCR rec_freeze_backbone requires small recognition and a boolean"),
+             "OCR rec_freeze_backbone requires small or medium recognition and a boolean"),
             ("small-frozen-scratch.json", dict(small_rec, rec_freeze_backbone=True),
              "OCR rec_freeze_backbone requires --init-weights or --resume"),
         ):

@@ -7,6 +7,7 @@
 #include <jyppx/liuding/foundation/error.hpp>
 #include <jyppx/liuding/foundation/random.hpp>
 #include <jyppx/liuding/vision/models/ocr/det_training.hpp>
+#include <jyppx/liuding/vision/models/ocr/ppocrv6_medium_det.hpp>
 #include <jyppx/liuding/vision/models/ocr/ppocrv6_small_det.hpp>
 #include <jyppx/liuding/vision/models/ocr/ppocrv6_tiny_det.hpp>
 #include <jyppx/liuding/vision/models/ocr/ppocrv6_tiny_rec.hpp>
@@ -21,6 +22,7 @@
 #include <torch/optim/sgd.h>
 #include <torch/serialize/archive.h>
 
+#include <algorithm>
 #include <bit>
 #include <cstring>
 #include <map>
@@ -71,15 +73,19 @@ TEST(PpOcrTiny, RejectsUnpinnedAssets) {
   EXPECT_THROW(PpOcrV6TinyRecImpl{empty}, CompatibilityError);
   EXPECT_THROW(PpOcrV6TinyDetImpl{empty}, CompatibilityError);
   EXPECT_THROW(PpOcrV6SmallDetImpl{empty}, CompatibilityError);
+  EXPECT_THROW(PpOcrV6MediumDetImpl{empty}, CompatibilityError);
   EXPECT_THROW(PpOcrV6TinyDictionary{empty}, CompatibilityError);
   EXPECT_THROW(PpOcrV6SmallRecTrainingImpl{empty}, CompatibilityError);
+  EXPECT_THROW(PpOcrV6MediumRecTrainingImpl{empty}, CompatibilityError);
   EXPECT_THROW(PpOcrV6SmallDictionary{empty}, CompatibilityError);
 }
 
-TEST(PpOcrSmall, RecognitionTraining) {
+template <class Model>
+void verify_svtr_recognition_training(std::int64_t svtr_width, std::int64_t nrtr_width,
+                                      std::int64_t parameter_count) {
   at::set_num_threads(1);
   torch::manual_seed(72);
-  PpOcrV6SmallRecTraining model;
+  Model model;
   const auto images = torch::rand({2, 3, 48, 64}, torch::kFloat32);
   const RecognitionTargets targets{
       torch::tensor({{18709, 18709}, {3, 0}}, torch::kInt64),
@@ -89,10 +95,22 @@ TEST(PpOcrSmall, RecognitionTraining) {
   EXPECT_EQ(output.ctc_logits.sizes().vec(), (std::vector<std::int64_t>{2, 40, 18710}));
   EXPECT_EQ(output.nrtr_logits.sizes().vec(), (std::vector<std::int64_t>{2, 3, 18714}));
   EXPECT_THROW(ppocrv6_tiny_rec_loss(output, targets), InvalidArgument);
-  const auto loss = ppocrv6_small_rec_loss(output, targets);
+  const RecognitionLoss loss = [&] {
+    if constexpr (std::is_same_v<Model, PpOcrV6MediumRecTraining>)
+      return ppocrv6_medium_rec_loss(output, targets);
+    else
+      return ppocrv6_small_rec_loss(output, targets);
+  }();
   ASSERT_TRUE(loss.total.isfinite().item<bool>());
   loss.total.backward();
-  const auto parameters = model->named_parameters();
+  const torch::OrderedDict<std::string, Tensor> parameters = model->named_parameters();
+  EXPECT_EQ(parameters["ctc2.weight"].size(1), svtr_width);
+  EXPECT_EQ(parameters["nrtr_word.weight"].size(1), nrtr_width);
+  if (parameter_count > 0) {
+    std::int64_t count = 0;
+    for (const auto& parameter : parameters) count += parameter.value().numel();
+    EXPECT_EQ(count, parameter_count);
+  }
   auto optimizer = torch::optim::SGD(model->parameters(), torch::optim::SGDOptions(1e-3));
   for (const auto* key : {"stem1.conv.weight", "ctc_block0.qkv.weight",
                           "ctc2.weight", "nrtr_word.weight"}) {
@@ -107,6 +125,14 @@ TEST(PpOcrSmall, RecognitionTraining) {
   const auto probabilities = model->recognize(images);
   EXPECT_EQ(probabilities.sizes().vec(), (std::vector<std::int64_t>{2, 8, 18710}));
   EXPECT_TRUE(torch::allclose(probabilities.sum(-1), torch::ones({2, 8})));
+}
+
+TEST(PpOcrSmall, RecognitionTraining) {
+  verify_svtr_recognition_training<PpOcrV6SmallRecTraining>(120, 384, 0);
+}
+
+TEST(PpOcrMedium, RecognitionTraining) {
+  verify_svtr_recognition_training<PpOcrV6MediumRecTraining>(192, 512, 55527798);
 }
 
 TEST(PpOcrTiny, RecognitionTraining) {
@@ -335,10 +361,11 @@ TEST(PpOcrSmall, DetectionTraining) {
 #endif
 
 #ifdef JYPPX_TEST_OCR_REFERENCE
-std::vector<std::byte> read(const std::filesystem::path& path) {
+std::vector<std::byte> read(const std::filesystem::path& path,
+                            std::streamoff limit = 32 * 1024 * 1024) {
   std::ifstream stream(path, std::ios::binary | std::ios::ate);
   const auto size = stream.tellg();
-  if (size <= 0 || size > 32 * 1024 * 1024) {
+  if (size <= 0 || size > limit) {
     throw std::runtime_error("Bad OCR reference file length");
   }
   std::vector<std::byte> bytes(static_cast<std::size_t>(size));
@@ -372,36 +399,62 @@ std::string source_key(const std::string& key) {
 }
 
 template<class Detector>
-void verify_detector_reference(const std::filesystem::path& directory) {
-  const auto weights = read(directory / "detector.pdiparams");
-  const auto state_bytes = read(directory / "detector_state.safetensors");
+void verify_detector_reference(const std::filesystem::path& directory,
+                               std::size_t expected_state = 162, std::size_t counters = 0,
+                               std::streamoff limit = 32 * 1024 * 1024) {
+  const auto weights = read(directory / "detector.pdiparams", limit);
+  const auto state_bytes = read(directory / "detector_state.safetensors", limit);
   const auto fixture = read(directory / "detector_forward.safetensors");
   const interop::SafeTensorsView state(state_bytes), outputs(fixture);
   at::set_num_threads(1);
   torch::NoGradGuard guard;
   Detector model(weights);
-  ASSERT_EQ(model->named_parameters().size(), 162);
-  ASSERT_TRUE(model->named_buffers().is_empty());
-  ASSERT_EQ(state.directory().tensors.size(), 162);
-  for (const auto& entry : model->named_parameters()) {
+  const auto parameters = model->named_parameters();
+  const auto buffers = model->named_buffers();
+  ASSERT_EQ(parameters.size() + buffers.size(), expected_state + counters);
+  ASSERT_EQ(state.directory().tensors.size(), expected_state);
+  const auto compare = [&](const auto& entry) {
     EXPECT_TRUE(torch::equal(
         entry.value(), reference(state, source_key(entry.key()), entry.value().sizes())))
         << entry.key();
+  };
+  for (const auto& entry : parameters) compare(entry);
+  for (const auto& entry : buffers) {
+    if (entry.key().ends_with(".num_batches_tracked")) {
+      ASSERT_GT(counters, 0U);
+      --counters;
+      EXPECT_EQ(entry.value().template item<std::int64_t>(), 0);
+    } else {
+      compare(entry);
+    }
   }
+  EXPECT_EQ(counters, 0U);
+  const auto compare_forward = [&](const Tensor& images, const Tensor& expected,
+                                   const std::string& label) {
+    SCOPED_TRACE(label);
+    const Tensor actual = model->forward(images);
+    ASSERT_EQ(actual.sizes(), expected.sizes());
+    std::ostringstream measured;
+    measured << (actual - expected).abs().max().template item<double>();
+    ::testing::Test::RecordProperty("detector_max_abs_" + label, measured.str());
+    EXPECT_TRUE(torch::allclose(actual, expected, 2e-4, 2e-5)) << measured.str();
+    EXPECT_TRUE(torch::equal(actual > 0.2, expected > 0.2));
+  };
   for (const auto [height, width] :
        std::array<std::pair<std::int64_t, std::int64_t>, 3>{{{32, 32}, {64, 96}, {128, 160}}}) {
-    SCOPED_TRACE(height);
     const auto suffix = std::to_string(height);
     const auto images = reference(outputs, "input_" + suffix, {2, 3, height, width});
     const auto expected = reference(outputs, "output_" + suffix, {2, 1, height, width});
-    const Tensor actual = model->forward(images);
-    ASSERT_EQ(actual.sizes(), expected.sizes());
-    const auto max_error = (actual - expected).abs().max().item<double>();
-    std::ostringstream measured;
-    measured << max_error;
-    ::testing::Test::RecordProperty("detector_max_abs_" + suffix, measured.str());
-    EXPECT_TRUE(torch::allclose(actual, expected, 2e-4, 2e-5)) << max_error;
-    EXPECT_TRUE(torch::equal(actual > 0.2, expected > 0.2));
+    compare_forward(images, expected, suffix);
+  }
+  const auto& tensors = outputs.directory().tensors;
+  if (std::any_of(tensors.begin(), tensors.end(), [](const auto& field) {
+        return field.name == "real_input";
+      })) {
+    const auto images = reference(outputs, "real_input", {1, 3, 384, 640});
+    const auto expected = reference(outputs, "real_output", {1, 1, 384, 640});
+    ASSERT_TRUE((expected > 0.2).any().item<bool>());
+    compare_forward(images, expected, "real_page");
   }
   EXPECT_THROW(model->forward(torch::zeros({1, 3, 48, 64})), InvalidArgument);
 }
@@ -412,6 +465,10 @@ TEST(PpOcrTiny, DetectorReference) {
 
 TEST(PpOcrSmall, DetectorReference) {
   verify_detector_reference<PpOcrV6SmallDet>(std::filesystem::current_path());
+}
+
+TEST(PpOcrMedium, DetectorReference) {
+  verify_detector_reference<PpOcrV6MediumDet>(std::filesystem::current_path(), 257, 4, 64 * 1024 * 1024);
 }
 
 TEST(PpOcrSmall, DetectorTrainingInitialization) {

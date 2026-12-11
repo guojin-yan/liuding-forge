@@ -5,6 +5,7 @@
 #ifndef JYPPX_LIUDING_VISION_MODELS_OCR_PIPELINE_HPP
 #define JYPPX_LIUDING_VISION_MODELS_OCR_PIPELINE_HPP
 
+#include <jyppx/liuding/vision/models/ocr/ppocrv6_medium_det.hpp>
 #include <jyppx/liuding/vision/models/ocr/ppocrv6_small_det.hpp>
 #include <jyppx/liuding/vision/models/ocr/ppocrv6_tiny_det.hpp>
 #include <jyppx/liuding/vision/models/ocr/ppocrv6_tiny_rec.hpp>
@@ -104,11 +105,25 @@ class PpOcrV6TinyPipeline final {
   PpOcrV6TinyPipeline(PpOcrV6SmallDetTraining detector, OcrRecognizer recognizer,
                      std::span<const std::byte> dictionary, const Device& device,
                      const OcrOptions& options);
+  PpOcrV6TinyPipeline(PpOcrV6MediumDet detector, OcrRecognizer recognizer,
+                     std::span<const std::byte> dictionary, const Device& device,
+                     const OcrOptions& options);
 
-  /** @brief Runs the small recognition training graph in CTC evaluation mode.
-   * Supply the pinned small recognition dictionary with any supported detector.
-   */
+  /** @brief Runs the small training recognizer in CTC evaluation mode. */
   PpOcrV6TinyPipeline(DetectorModel detector, PpOcrV6SmallRecTraining recognizer,
+                     std::span<const std::byte> dictionary,
+                     const Device& device = Device(torch::kCPU),
+                     const OcrOptions& options = {});
+  /** @brief Runs the medium training recognizer in CTC evaluation mode. */
+  PpOcrV6TinyPipeline(DetectorModel detector, PpOcrV6MediumRecTraining recognizer,
+                     std::span<const std::byte> dictionary,
+                     const Device& device = Device(torch::kCPU),
+                     const OcrOptions& options = {});
+  PpOcrV6TinyPipeline(PpOcrV6MediumDet detector, PpOcrV6SmallRecTraining recognizer,
+                     std::span<const std::byte> dictionary,
+                     const Device& device = Device(torch::kCPU),
+                     const OcrOptions& options = {});
+  PpOcrV6TinyPipeline(PpOcrV6MediumDet detector, PpOcrV6MediumRecTraining recognizer,
                      std::span<const std::byte> dictionary,
                      const Device& device = Device(torch::kCPU),
                      const OcrOptions& options = {});
@@ -117,19 +132,22 @@ class PpOcrV6TinyPipeline final {
   std::vector<OcrLine> recognize(const Tensor& rgb_image);
 
  private:
+  using PageDetector = std::variant<PpOcrV6TinyDet, PpOcrV6TinyDetTraining, PpOcrV6SmallDet,
+                                    PpOcrV6SmallDetTraining, PpOcrV6MediumDet>;
   using RecognizerModel = std::variant<PpOcrV6TinyRec, PpOcrV6TinyRecTraining,
-                                       PpOcrV6SmallRecTraining>;
+                                       PpOcrV6SmallRecTraining, PpOcrV6MediumRecTraining>;
   using Dictionary = std::variant<PpOcrV6TinyDictionary, PpOcrV6SmallDictionary>;
+  static PageDetector page_detector(DetectorModel detector);
   PpOcrV6TinyPipeline(const Device& device, const OcrOptions& options,
-                     DetectorModel detector, OcrRecognizer recognizer,
+                     PageDetector detector, OcrRecognizer recognizer,
                      std::span<const std::byte> dictionary);
   PpOcrV6TinyPipeline(const Device& device, const OcrOptions& options,
-                     DetectorModel detector, RecognizerModel recognizer,
+                     PageDetector detector, RecognizerModel recognizer,
                      std::span<const std::byte> dictionary);
 
   OcrOptions options_;
   Device device_;
-  DetectorModel detector_;
+  PageDetector detector_;
   RecognizerModel recognizer_;
   Dictionary dictionary_;
 };

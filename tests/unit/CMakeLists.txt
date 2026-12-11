@@ -1082,6 +1082,8 @@ set(JYPPX_LIUDING_OCR_REFERENCE_DIR "" CACHE PATH
     "Optional pinned Paddle OCR reference fixtures for the differential test")
 set(JYPPX_LIUDING_OCR_SMALL_DET_REFERENCE_DIR "" CACHE PATH
     "Optional pinned Paddle PP-OCRv6 small detector reference fixture")
+set(JYPPX_LIUDING_OCR_MEDIUM_DET_REFERENCE_DIR "" CACHE PATH
+    "Optional pinned Paddle PP-OCRv6 medium detector reference fixture")
 if(TARGET jyppx::liuding::models_ocr)
     add_executable(jyppx_test_ppocrv6_tiny_rec
         vision/test_ppocrv6_tiny_rec.cpp
@@ -1098,6 +1100,8 @@ if(TARGET jyppx::liuding::models_ocr)
         COMMAND jyppx_test_ppocrv6_tiny_rec --gtest_filter=PpOcrTiny.RecognitionTraining)
     add_test(NAME PpOcrSmallRecognitionTraining
         COMMAND jyppx_test_ppocrv6_tiny_rec --gtest_filter=PpOcrSmall.RecognitionTraining)
+    add_test(NAME PpOcrMediumRecognitionTraining
+        COMMAND jyppx_test_ppocrv6_tiny_rec --gtest_filter=PpOcrMedium.RecognitionTraining)
     add_test(NAME PpOcrTinyPaddleNrtrTraining
         COMMAND jyppx_test_ppocrv6_tiny_rec --gtest_filter=PpOcrTiny.PaddleNrtrTraining)
     if(JYPPX_LIUDING_OCR_OPENCV)
@@ -1119,12 +1123,20 @@ if(TARGET jyppx::liuding::models_ocr)
                 LABELS "vision_tasks;training;integration;cpu" TIMEOUT 180)
         endif()
     endif()
-    if(JYPPX_LIUDING_OCR_REFERENCE_DIR OR JYPPX_LIUDING_OCR_SMALL_DET_REFERENCE_DIR)
+    if(JYPPX_LIUDING_OCR_REFERENCE_DIR OR JYPPX_LIUDING_OCR_SMALL_DET_REFERENCE_DIR
+       OR JYPPX_LIUDING_OCR_MEDIUM_DET_REFERENCE_DIR)
         if(NOT TARGET jyppx::liuding::interop)
             message(FATAL_ERROR "OCR reference tests require interop")
         endif()
         target_compile_definitions(jyppx_test_ppocrv6_tiny_rec PRIVATE JYPPX_TEST_OCR_REFERENCE)
         target_link_libraries(jyppx_test_ppocrv6_tiny_rec PRIVATE jyppx::liuding::interop)
+    endif()
+    if(JYPPX_LIUDING_OCR_MEDIUM_DET_REFERENCE_DIR)
+        add_test(NAME PpOcrMediumDetectorReference
+            COMMAND jyppx_test_ppocrv6_tiny_rec --gtest_filter=PpOcrMedium.DetectorReference
+            WORKING_DIRECTORY "${JYPPX_LIUDING_OCR_MEDIUM_DET_REFERENCE_DIR}")
+        set_tests_properties(PpOcrMediumDetectorReference PROPERTIES
+            LABELS "models_ocr;reference;cpu")
     endif()
     if(JYPPX_LIUDING_OCR_SMALL_DET_REFERENCE_DIR)
         add_test(NAME PpOcrSmallDetectorReference

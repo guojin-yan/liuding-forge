@@ -22,6 +22,13 @@ inline constexpr std::size_t ppocrv6_small_rec_training_weights_bytes = 12491234
 inline constexpr std::string_view ppocrv6_small_rec_training_weights_sha256 =
     "25c9bd54b0e5900916e8bb6ada938abeffb1eac1baedac0ca54a45b1c9310825";
 
+inline constexpr std::string_view ppocrv6_medium_rec_name = "ppocrv6_medium_rec";
+inline constexpr std::int64_t ppocrv6_medium_rec_classes = 18710;
+inline constexpr std::int64_t ppocrv6_medium_nrtr_classes = 18714;
+inline constexpr std::size_t ppocrv6_medium_rec_training_weights_bytes = 232651336;
+inline constexpr std::string_view ppocrv6_medium_rec_training_weights_sha256 =
+    "c4a110423c23739f157ff870e27f41649d8c89e4c8df5230c2cd2e9fd90a7e92";
+
 /** @brief Pinned PaddleOCR v3.7.0 small recognition dictionary. */
 class PpOcrV6SmallDictionary final {
  public:
@@ -105,11 +112,31 @@ class PpOcrV6SmallRecTrainingImpl final : public torch::nn::Module {
 };
 TORCH_MODULE(PpOcrV6SmallRecTraining);
 
+/** @brief PP-OCRv6 medium PPLCNetV4, LightSVTR CTC, and NRTR training graph. */
+class PpOcrV6MediumRecTrainingImpl final : public torch::nn::Module {
+ public:
+  PpOcrV6MediumRecTrainingImpl();
+  /** @brief Copies parameters and buffers from the pinned Paddle training asset. */
+  explicit PpOcrV6MediumRecTrainingImpl(std::span<const std::byte> paddle_weights);
+  ~PpOcrV6MediumRecTrainingImpl() override;
+  RecognitionTrainingOutput forward(const Tensor& images,
+                                    const RecognitionTargets& targets);
+  /** @brief CTC probabilities in evaluation mode, for 48-pixel-high lines. */
+  Tensor recognize(const Tensor& images);
+
+ private:
+  struct Impl;
+  std::unique_ptr<Impl> impl_;
+};
+TORCH_MODULE(PpOcrV6MediumRecTraining);
+
 /** @brief Unnormalized-per-label CTC batch mean plus smoothed NRTR token mean. */
 RecognitionLoss ppocrv6_tiny_rec_loss(const RecognitionTrainingOutput& output,
                                      const RecognitionTargets& targets);
 RecognitionLoss ppocrv6_small_rec_loss(const RecognitionTrainingOutput& output,
                                       const RecognitionTargets& targets);
+RecognitionLoss ppocrv6_medium_rec_loss(const RecognitionTrainingOutput& output,
+                                       const RecognitionTargets& targets);
 
 }  // namespace jyppx::liuding::models::ocr
 #endif  // JYPPX_LIUDING_VISION_MODELS_OCR_REC_TRAINING_HPP

@@ -1,0 +1,10 @@
+{
+  "schema_version": 1,
+  "task": "det",
+  "det_model": "ppocrv6_medium_det",
+  "manifest": "text-region-annotations.json",
+  "device": "cpu",
+  "height": 640,
+  "width": 640,
+  "batch": 1
+}

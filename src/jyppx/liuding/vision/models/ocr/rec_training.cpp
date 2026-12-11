@@ -28,7 +28,8 @@ namespace {
 
 constexpr std::int64_t kDim = 384;
 constexpr std::int64_t kHeads = 12;
-constexpr std::int64_t kHeadDim = kDim / kHeads;
+constexpr std::int64_t kMediumDim = 512;
+constexpr std::int64_t kMediumHeads = 16;
 constexpr std::int64_t kSteps = 40;
 constexpr double kDropout = 0.1;
 
@@ -47,6 +48,9 @@ constexpr std::array<TrainingWeight, 290> kTrainingWeights{{
 }};
 constexpr std::array<TrainingWeight, 422> kSmallTrainingWeights{{
 #include "rec_small_training_weights.inc"
+}};
+constexpr std::array<TrainingWeight, 441> kMediumTrainingWeights{{
+#include "rec_medium_training_weights.inc"
 }};
 
 void load_training_weights(torch::nn::Module& model,
@@ -73,8 +77,7 @@ void load_training_weights(torch::nn::Module& model,
     }
     const auto source = weights.subspan(field.offset, field.bytes);
     if (field.layout == Layout::position_slice) {
-      // Paddle stores [positions,1,384], so the first 26 rows have the same
-      // contiguous representation as the native [1,26,384] buffer.
+      // Paddle's [positions,1,dim] has the same initial rows as [1,26,dim].
       if (source.size() < destination->nbytes())
         throw InternalError("Invalid PP-OCRv6 recognition position mapping");
     } else if (source.size() != destination->nbytes()) {
@@ -92,14 +95,15 @@ void load_training_weights(torch::nn::Module& model,
 }
 
 struct NrtrBlock : torch::nn::Module {
-  NrtrBlock() {
-    qkv = linear("self_qkv", kDim, 3 * kDim);
-    self_output = linear("self_output", kDim, kDim);
-    query = linear("cross_query", kDim, kDim);
-    kv = linear("cross_kv", kDim, 2 * kDim);
-    cross_output = linear("cross_output", kDim, kDim);
-    fc1 = linear("fc1", kDim, 4 * kDim);
-    fc2 = linear("fc2", 4 * kDim, kDim);
+  NrtrBlock(std::int64_t dim, std::int64_t heads)
+      : dim(dim), heads(heads), head_dim(dim / heads) {
+    qkv = linear("self_qkv", dim, 3 * dim);
+    self_output = linear("self_output", dim, dim);
+    query = linear("cross_query", dim, dim);
+    kv = linear("cross_kv", dim, 2 * dim);
+    cross_output = linear("cross_output", dim, dim);
+    fc1 = linear("fc1", dim, 4 * dim);
+    fc2 = linear("fc2", 4 * dim, dim);
     norm1 = norm("norm1");
     norm2 = norm("norm2");
     norm3 = norm("norm3");
@@ -108,10 +112,10 @@ struct NrtrBlock : torch::nn::Module {
   Tensor forward(const Tensor& tokens, const Tensor& memory, const Tensor& causal) {
     const auto b = tokens.size(0);
     const auto t = tokens.size(1);
-    auto self = qkv(tokens).view({b, t, 3, kHeads, kHeadDim}).permute({2, 0, 3, 1, 4});
+    auto self = qkv(tokens).view({b, t, 3, heads, head_dim}).permute({2, 0, 3, 1, 4});
     auto hidden = norm1(tokens + dropout(self_output(attend(self[0], self[1], self[2], causal))));
-    auto q = query(hidden).view({b, t, kHeads, kHeadDim}).transpose(1, 2);
-    auto cross = kv(memory).view({b, memory.size(1), 2, kHeads, kHeadDim}).permute({2, 0, 3, 1, 4});
+    auto q = query(hidden).view({b, t, heads, head_dim}).transpose(1, 2);
+    auto cross = kv(memory).view({b, memory.size(1), 2, heads, head_dim}).permute({2, 0, 3, 1, 4});
     hidden = norm2(hidden + dropout(cross_output(attend(q, cross[0], cross[1], {}))));
     return norm3(hidden + dropout(dropout(fc2(dropout(fc1(hidden).relu())))));
   }
@@ -119,9 +123,9 @@ struct NrtrBlock : torch::nn::Module {
   Tensor dropout(const Tensor& input) const { return torch::dropout(input, kDropout, is_training()); }
 
   static Tensor attend(const Tensor& q, const Tensor& k, const Tensor& v, const Tensor& causal) {
-    auto score = q.matmul(k.transpose(2, 3)) * (1.0 / std::sqrt(static_cast<double>(kHeadDim)));
+    auto score = q.matmul(k.transpose(2, 3)) * (1.0 / std::sqrt(static_cast<double>(q.size(3))));
     if (causal.defined()) score = score + causal;
-    return score.softmax(-1).matmul(v).transpose(1, 2).reshape({q.size(0), q.size(2), kDim});
+    return score.softmax(-1).matmul(v).transpose(1, 2).reshape({q.size(0), q.size(2), q.size(1) * q.size(3)});
   }
 
   torch::nn::Linear linear(const char* name, std::int64_t in, std::int64_t out) {
@@ -132,32 +136,35 @@ struct NrtrBlock : torch::nn::Module {
   }
 
   torch::nn::LayerNorm norm(const char* name) {
-    return register_module(name, torch::nn::LayerNorm(torch::nn::LayerNormOptions({kDim})));
+    return register_module(name, torch::nn::LayerNorm(torch::nn::LayerNormOptions({dim})));
   }
 
+  std::int64_t dim;
+  std::int64_t heads;
+  std::int64_t head_dim;
   torch::nn::Linear qkv{nullptr}, self_output{nullptr}, query{nullptr}, kv{nullptr};
   torch::nn::Linear cross_output{nullptr}, fc1{nullptr}, fc2{nullptr};
   torch::nn::LayerNorm norm1{nullptr}, norm2{nullptr}, norm3{nullptr};
 };
 
 struct NrtrHead {
-  NrtrHead(torch::nn::Module& owner, std::int64_t channels, std::int64_t classes,
-           bool paddle_layout)
-      : paddle_layout(paddle_layout) {
+  NrtrHead(torch::nn::Module& owner, std::int64_t channels, std::int64_t dim,
+           std::int64_t heads, std::int64_t classes, bool paddle_layout)
+      : paddle_layout(paddle_layout), dim(dim) {
     memory = owner.register_module("nrtr_memory", torch::nn::Linear(
-        torch::nn::LinearOptions(channels, kDim).bias(!paddle_layout)));
+        torch::nn::LinearOptions(channels, dim).bias(!paddle_layout)));
     embedding = owner.register_module("nrtr_embedding", torch::nn::Embedding(
-        torch::nn::EmbeddingOptions(classes, kDim).padding_idx(0)));
-    torch::nn::init::normal_(embedding->weight, 0, 1.0 / std::sqrt(static_cast<double>(kDim)));
+        torch::nn::EmbeddingOptions(classes, dim).padding_idx(0)));
+    torch::nn::init::normal_(embedding->weight, 0, 1.0 / std::sqrt(static_cast<double>(dim)));
     for (int layer = 0; layer < 4; ++layer) {
       decoder.push_back(owner.register_module("nrtr_layer" + std::to_string(layer),
-                                               std::make_shared<NrtrBlock>()));
+                                               std::make_shared<NrtrBlock>(dim, heads)));
     }
     word = owner.register_module("nrtr_word", torch::nn::Linear(
-        torch::nn::LinearOptions(kDim, classes).bias(false)));
+        torch::nn::LinearOptions(dim, classes).bias(false)));
     torch::nn::init::xavier_normal_(word->weight);
     const auto positions = torch::arange(ppocrv6_tiny_max_label_tokens + 1, torch::kFloat32).unsqueeze(1);
-    const auto exponent = torch::arange(0, kDim, 2, torch::kFloat32) * (-std::log(10000.0) / kDim);
+    const auto exponent = torch::arange(0, dim, 2, torch::kFloat32) * (-std::log(10000.0) / dim);
     const auto omega = positions * exponent.exp();
     position = owner.register_buffer("nrtr_position",
         torch::stack({omega.sin(), omega.cos()}, -1).flatten(1).unsqueeze(0));
@@ -168,7 +175,7 @@ struct NrtrHead {
     const auto t = token_ids.size(1);
     auto target = embedding(token_ids);
     if (paddle_layout) target.masked_fill_(token_ids.eq(0).unsqueeze(-1), 0);
-    target = target * std::sqrt(static_cast<double>(kDim));
+    target = target * std::sqrt(static_cast<double>(dim));
     target = torch::dropout(target + position.narrow(1, 0, t), kDropout, true);
     const auto causal = torch::full({t, t}, -std::numeric_limits<float>::infinity(), pooled.options()).triu(1);
     for (auto& layer : decoder) target = layer->forward(target, encoded, causal);
@@ -176,6 +183,7 @@ struct NrtrHead {
   }
 
   bool paddle_layout;
+  std::int64_t dim;
   torch::nn::Linear memory{nullptr}, word{nullptr};
   torch::nn::Embedding embedding{nullptr};
   Tensor position;
@@ -183,19 +191,18 @@ struct NrtrHead {
 };
 
 struct LightSvtrBlock : torch::nn::Module {
-  static constexpr std::int64_t channels = 120;
   static constexpr std::int64_t heads = 8;
-  static constexpr std::int64_t head_dim = channels / heads;
 
-  LightSvtrBlock()
-      : norm1(register_module("norm1", torch::nn::LayerNorm(
+  LightSvtrBlock(std::int64_t channels, std::int64_t expansion)
+      : head_dim(channels / heads),
+        norm1(register_module("norm1", torch::nn::LayerNorm(
             torch::nn::LayerNormOptions({channels})))),
         norm2(register_module("norm2", torch::nn::LayerNorm(
             torch::nn::LayerNormOptions({channels})))),
         qkv(linear("qkv", channels, 3 * channels)),
         projection(linear("projection", channels, channels)),
-        fc1(linear("fc1", channels, 2 * channels)),
-        fc2(linear("fc2", 2 * channels, channels)) {}
+        fc1(linear("fc1", channels, expansion * channels)),
+        fc2(linear("fc2", expansion * channels, channels)) {}
 
   Tensor forward(const Tensor& tokens) {
     const auto packed = qkv(norm1(tokens)).reshape(
@@ -213,6 +220,7 @@ struct LightSvtrBlock : torch::nn::Module {
     return register_module(name, torch::nn::Linear(input, output));
   }
 
+  std::int64_t head_dim;
   torch::nn::LayerNorm norm1, norm2;
   torch::nn::Linear qkv, projection, fc1, fc2;
 };
@@ -294,7 +302,7 @@ struct PpOcrV6TinyRecTrainingImpl::Impl {
     norm2 = owner.register_module("guide_norm2", torch::nn::BatchNorm1d(160));
     ctc1 = owner.register_module("ctc1", torch::nn::Linear(160, 80));
     ctc2 = owner.register_module("ctc2", torch::nn::Linear(80, ppocrv6_tiny_rec_classes));
-    nrtr.emplace(owner, 160, classes, nrtr_mode != PpOcrV6TinyNrtrMode::legacy);
+    nrtr.emplace(owner, 160, kDim, kHeads, classes, nrtr_mode != PpOcrV6TinyNrtrMode::legacy);
   }
 
   Tensor features(const Tensor& images) {
@@ -317,37 +325,53 @@ struct PpOcrV6TinyRecTrainingImpl::Impl {
   std::optional<NrtrHead> nrtr;
 };
 
-struct PpOcrV6SmallRecTrainingImpl::Impl {
-  explicit Impl(torch::nn::Module& owner) {
+namespace {
+
+enum class LightSvtrCapacity { small_capacity, medium_capacity };
+
+struct LightSvtrRecognizer {
+  LightSvtrRecognizer(torch::nn::Module& owner, LightSvtrCapacity capacity) {
     using Conv = torch::nn::Conv2dOptions;
     const auto register_conv = [&](const char* name, Conv options) {
       return owner.register_module(name, std::make_shared<ConvNorm>(options));
     };
-    stem1 = register_conv("stem1", Conv(3, 48, 3).stride(2).padding(1));
-    stem2a = register_conv("stem2a", Conv(48, 24, 2));
-    stem2b = register_conv("stem2b", Conv(24, 48, 2));
-    stem3 = register_conv("stem3", Conv(96, 48, 3).stride(2).padding(1));
-    stem4 = register_conv("stem4", Conv(48, 96, 1));
-    constexpr std::array<std::array<std::int64_t, 4>, 13> specs{{
+    const bool medium = capacity == LightSvtrCapacity::medium_capacity;
+    const auto stem_width = medium ? 64 : 48;
+    stem1 = register_conv("stem1", Conv(3, stem_width, 3).stride(2).padding(1));
+    stem2a = register_conv("stem2a", Conv(stem_width, stem_width / 2, 2));
+    stem2b = register_conv("stem2b", Conv(stem_width / 2, stem_width, 2));
+    stem3 = register_conv("stem3", Conv(2 * stem_width, stem_width, 3).stride(2).padding(1));
+    stem4 = register_conv("stem4", Conv(stem_width, 2 * stem_width, 1));
+    using BlockSpec = std::array<std::int64_t, 4>;
+    constexpr std::array<BlockSpec, 13> small_blocks{{
         {96,96,1,1},{96,96,1,0},{96,96,1,0},{96,192,2,0},{192,192,1,1},
         {192,192,1,0},{192,192,1,1},{192,192,1,0},{192,192,1,1},{192,192,1,0},
         {192,384,2,0},{384,384,1,1},{384,384,1,0}}};
+    constexpr std::array<BlockSpec, 14> medium_blocks{{
+        {128,128,1,1},{128,256,1,0},{256,256,1,0},{256,256,1,1},
+        {256,512,2,0},{512,512,1,1},{512,512,1,0},{512,512,1,1},
+        {512,512,1,0},{512,512,1,1},{512,512,1,0},
+        {512,768,2,0},{768,768,1,1},{768,768,1,0}}};
+    const auto specs = medium ? std::span<const BlockSpec>(medium_blocks)
+                              : std::span<const BlockSpec>(small_blocks);
     for (const auto& spec : specs) {
       blocks.push_back(owner.register_module("block" + std::to_string(blocks.size()),
           std::make_shared<BackboneBlock>(spec[0], spec[1], spec[2], spec[3] != 0)));
     }
-    constexpr auto channels = LightSvtrBlock::channels;
-    reduce = register_conv("ctc_reduce", Conv(kDim, channels, 1));
+    const auto width = specs.back()[1];
+    const auto channels = medium ? 192 : 120;
+    reduce = register_conv("ctc_reduce", Conv(width, channels, 1));
     local = register_conv("ctc_local", Conv(channels, channels, {1, 7}).groups(channels).padding({0, 3}));
-    skip = register_conv("ctc_skip", Conv(kDim, channels, 1));
+    skip = register_conv("ctc_skip", Conv(width, channels, 1));
     for (std::size_t block = 0; block < svtr.size(); ++block) {
       svtr[block] = owner.register_module("ctc_block" + std::to_string(block),
-                                          std::make_shared<LightSvtrBlock>());
+                                          std::make_shared<LightSvtrBlock>(channels, medium ? 4 : 2));
     }
     norm = owner.register_module("ctc_norm",
         torch::nn::LayerNorm(torch::nn::LayerNormOptions({channels}).eps(1e-6)));
     projection = owner.register_module("ctc2", torch::nn::Linear(channels, ppocrv6_small_rec_classes));
-    nrtr.emplace(owner, kDim, ppocrv6_small_nrtr_classes, true);
+    nrtr.emplace(owner, width, medium ? kMediumDim : kDim, medium ? kMediumHeads : kHeads,
+                 ppocrv6_small_nrtr_classes, true);
   }
 
   Tensor features(const Tensor& images) {
@@ -368,12 +392,37 @@ struct PpOcrV6SmallRecTrainingImpl::Impl {
     return projection(norm(tokens) + residual);
   }
 
+  RecognitionTrainingOutput forward(const Tensor& images, const RecognitionTargets& targets) {
+    verify_image(images, true);
+    const auto steps = verify_targets(targets, images.size(0), ppocrv6_small_rec_classes) + 1;
+    const auto pooled = torch::adaptive_avg_pool2d(features(images), {1, kSteps});
+    const auto ids = targets.nrtr.narrow(1, 0, steps).to(images.device());
+    return {ctc(pooled), nrtr->forward(pooled.squeeze(2), ids)};
+  }
+
+  Tensor recognize(const Tensor& images) {
+    verify_image(images, false);
+    return ctc(torch::avg_pool2d(features(images), {3, 2})).softmax(2, torch::kFloat32);
+  }
+
   std::shared_ptr<ConvNorm> stem1, stem2a, stem2b, stem3, stem4, reduce, local, skip;
   std::vector<std::shared_ptr<BackboneBlock>> blocks;
   std::array<std::shared_ptr<LightSvtrBlock>, 2> svtr;
   torch::nn::LayerNorm norm{nullptr};
   torch::nn::Linear projection{nullptr};
   std::optional<NrtrHead> nrtr;
+};
+
+}  // namespace
+
+struct PpOcrV6SmallRecTrainingImpl::Impl : LightSvtrRecognizer {
+  explicit Impl(torch::nn::Module& owner)
+      : LightSvtrRecognizer(owner, LightSvtrCapacity::small_capacity) {}
+};
+
+struct PpOcrV6MediumRecTrainingImpl::Impl : LightSvtrRecognizer {
+  explicit Impl(torch::nn::Module& owner)
+      : LightSvtrRecognizer(owner, LightSvtrCapacity::medium_capacity) {}
 };
 
 namespace {
@@ -462,17 +511,34 @@ PpOcrV6SmallRecTrainingImpl::~PpOcrV6SmallRecTrainingImpl() = default;
 RecognitionTrainingOutput PpOcrV6SmallRecTrainingImpl::forward(
     const Tensor& images, const RecognitionTargets& targets) {
   if (!is_training()) throw InvalidArgument("PP-OCRv6 recognition training requires train mode");
-  verify_image(images, true);
-  const auto steps = verify_targets(targets, images.size(0), ppocrv6_small_rec_classes) + 1;
-  const auto pooled = torch::adaptive_avg_pool2d(impl_->features(images), {1, kSteps});
-  const auto ids = targets.nrtr.narrow(1, 0, steps).to(images.device());
-  return {impl_->ctc(pooled), impl_->nrtr->forward(pooled.squeeze(2), ids)};
+  return impl_->forward(images, targets);
 }
 
 Tensor PpOcrV6SmallRecTrainingImpl::recognize(const Tensor& images) {
   if (is_training()) throw InvalidArgument("PP-OCRv6 recognition inference requires eval mode");
-  verify_image(images, false);
-  return impl_->ctc(torch::avg_pool2d(impl_->features(images), {3, 2})).softmax(2, torch::kFloat32);
+  return impl_->recognize(images);
+}
+
+PpOcrV6MediumRecTrainingImpl::PpOcrV6MediumRecTrainingImpl()
+    : impl_(std::make_unique<Impl>(*this)) {}
+
+PpOcrV6MediumRecTrainingImpl::PpOcrV6MediumRecTrainingImpl(std::span<const std::byte> paddle_weights)
+    : PpOcrV6MediumRecTrainingImpl() {
+  load_training_weights(*this, paddle_weights, ppocrv6_medium_rec_training_weights_bytes,
+                        ppocrv6_medium_rec_training_weights_sha256, kMediumTrainingWeights, 61, "medium");
+}
+
+PpOcrV6MediumRecTrainingImpl::~PpOcrV6MediumRecTrainingImpl() = default;
+
+RecognitionTrainingOutput PpOcrV6MediumRecTrainingImpl::forward(
+    const Tensor& images, const RecognitionTargets& targets) {
+  if (!is_training()) throw InvalidArgument("PP-OCRv6 recognition training requires train mode");
+  return impl_->forward(images, targets);
+}
+
+Tensor PpOcrV6MediumRecTrainingImpl::recognize(const Tensor& images) {
+  if (is_training()) throw InvalidArgument("PP-OCRv6 recognition inference requires eval mode");
+  return impl_->recognize(images);
 }
 
 namespace {
@@ -517,6 +583,12 @@ RecognitionLoss ppocrv6_small_rec_loss(const RecognitionTrainingOutput& output,
                                       const RecognitionTargets& targets) {
   return recognition_loss(output, targets, ppocrv6_small_rec_classes, ppocrv6_small_nrtr_classes,
                           ppocrv6_small_nrtr_classes);
+}
+
+RecognitionLoss ppocrv6_medium_rec_loss(const RecognitionTrainingOutput& output,
+                                       const RecognitionTargets& targets) {
+  return recognition_loss(output, targets, ppocrv6_medium_rec_classes, ppocrv6_medium_nrtr_classes,
+                          ppocrv6_medium_nrtr_classes);
 }
 
 }  // namespace jyppx::liuding::models::ocr

@@ -14,6 +14,12 @@ liuding-forge-vision ocr --source page.png --det-weights det/inference.pdiparams
 
 检测和识别型号可独立选择，默认均为 tiny。选用 `--rec-model ppocrv6_small_rec` 时，提供固定 Paddle 训练权重 `PP-OCRv6_small_rec_pretrained.pdparams` 或原生 `--rec-checkpoint`，并使用 `ppocrv6_dict.txt`。整页识别运行 small 训练图的 CTC 分支，使用 18,710 类的字典和 48 像素高的动态宽度裁片，JSON 记录 `"rec_model":"ppocrv6_small_rec"`。C++ 可向同一个 `PpOcrV6TinyPipeline` 传入 `PpOcrV6SmallRecTraining` 及对应字典。
 
+用 `--det-model ppocrv6_medium_det --det-weights medium_det/inference.pdiparams` 选择 medium 部署检测器，用 `--rec-model ppocrv6_medium_rec` 选择 medium 识别器。medium 识别接受固定训练权重或本地识别检查点，与 small 共用 `ppocrv6_dict.txt`。C++ 可将 `PpOcrV6MediumDet` 与 `PpOcrV6MediumRecTraining` 传入 `PpOcrV6TinyPipeline`，并在 `OcrOptions` 中设置 `box_threshold = 0.45`。
+
+```powershell
+liuding-forge-vision ocr-eval --manifest test.txt --det-model ppocrv6_medium_det --det-weights medium_det/inference.pdiparams --rec-model ppocrv6_medium_rec --rec-weights PP-OCRv6_medium_rec_pretrained.pdparams --dictionary ppocrv6_dict.txt --device cuda:0 --output pages.json
+```
+
 ```shell
 liuding-forge-vision ocr-eval --manifest test.txt --dictionary ppocrv6_dict.txt --det-model ppocrv6_small_det --det-checkpoint det.checkpoint --rec-model ppocrv6_small_rec --rec-checkpoint rec.checkpoint --device cuda --output metrics.json
 ```
@@ -83,7 +89,32 @@ liuding-forge-vision ocr-eval --manifest pages.json --det-weights det/inference.
 
 ## 训练、续训与评估
 
-识别使用 `PpOcrV6TinyRecTraining` 或 `PpOcrV6SmallRecTraining` 的 CTC 和 NRTR 两项监督。检测使用 `PpOcrV6TinyDetTraining` 或 `PpOcrV6SmallDetTraining` 的 DB 主头与三个辅助头，两者共用 `ppocrv6_det_loss`。命令行支持从随机初态训练 FP32 Adam，使用固定尺寸和按 seed/epoch 洗牌。官方数据增强和完整训练配方仍需单独验证。
+识别使用 `PpOcrV6TinyRecTraining`、`PpOcrV6SmallRecTraining` 或 `PpOcrV6MediumRecTraining` 的 CTC 和 NRTR 两项监督。检测使用 `PpOcrV6TinyDetTraining` 或 `PpOcrV6SmallDetTraining` 的 DB 主头与三个辅助头，两者共用 `ppocrv6_det_loss`。命令行支持从随机初态训练 FP32 Adam，使用固定尺寸和按 seed/epoch 洗牌。官方数据增强和完整训练配方仍需单独验证。
+
+### Medium
+
+识别配方在 `recipes/vision/suite/ppocrv6-medium-rec.json`，模型标识为 `ppocrv6_medium_rec`。PPLCNetV4 有 14 个骨干块，LightSVTR 宽度为 192，四层 NRTR 解码器宽度为 512，CTC 和 NRTR 分别输出 18,710 和 18,714 类。模型含 55,527,798 个可训练参数元素。支持 32、48、64 像素高的固定训练画布、按面积分配批次的多尺度采样和冻结骨干微调。裁片验证统一使用 48 像素高度。配方、模型、Adam、随机数及数据游标参与续训。 [官方识别配方](https://github.com/PaddlePaddle/PaddleOCR/blob/b03f46425e8ff4442b268ce449e3eef758146cd4/configs/rec/PP-OCRv6/PP-OCRv6_medium_rec.yml)
+
+```powershell
+liuding-forge-vision ocr-train --recipe medium-train.json --init-weights PP-OCRv6_medium_rec_pretrained.pdparams --steps 26 --checkpoint pause.checkpoint
+liuding-forge-vision ocr-train --recipe medium-train.json --resume pause.checkpoint --steps 26 --checkpoint last.checkpoint
+liuding-forge-vision ocr-val --recipe medium-val.json --checkpoint last.checkpoint --output lines.json
+```
+
+固定识别训练权重共 232,651,336 字节。导入覆盖 441 个官方浮点状态，其中 39 项转置，一项仅取标签长度合同所需的前 26 个位置，原生 BatchNorm 的 61 个计数器从零开始。 [官方训练权重](https://paddle-model-ecology.bj.bcebos.com/paddlex/official_pretrained_model/PP-OCRv6_medium_rec_pretrained.pdparams)
+
+Medium 检测部署由 PPLCNetV4、含八个融合深度卷积投影的 RepLKPAN、四个 IntraCL 和 DB 收缩头组成。用 `PpOcrV6MediumDet` 或 `create_ppocrv6_medium_det` 加载固定部署权重。检测评估模板为 `recipes/vision/suite/ppocrv6-medium-det-val.json`，给 `ocr-val` 提供 `--weights`。固定发布页列有部署包，训练权重链接为空，medium 检测当前资格限于部署及评估。 [固定发布页](https://github.com/PaddlePaddle/PaddleOCR/blob/b03f46425e8ff4442b268ce449e3eef758146cd4/docs/version3.x/module_usage/text_detection.md) · [官方检测部署包](https://paddle-model-ecology.bj.bcebos.com/paddlex/official_inference_model/paddle3.0.0/PP-OCRv6_medium_det_infer.tar)
+
+官方参考为 PaddleOCR v3.7.0，提交 `b03f46425e8ff4442b268ce449e3eef758146cd4`。上游源码和 PaddlePaddle 的 medium 模型卡均声明 Apache-2.0。固定输入如下。 [上游许可](https://github.com/PaddlePaddle/PaddleOCR/blob/b03f46425e8ff4442b268ce449e3eef758146cd4/LICENSE) · [识别模型卡](https://huggingface.co/PaddlePaddle/PP-OCRv6_medium_rec/tree/e5a92bcbc5cc1b494628e458d267778f0704fd7c) · [检测模型卡](https://huggingface.co/PaddlePaddle/PP-OCRv6_medium_det/tree/8e0f56fb2ef86b461d99cfc7ac5c137738985f61)
+
+| Medium 输入 | SHA-256 |
+| --- | --- |
+| `PP-OCRv6_medium_rec_pretrained.pdparams` | `c4a110423c23739f157ff870e27f41649d8c89e4c8df5230c2cd2e9fd90a7e92` |
+| 检测 `inference.pdiparams` | `85218d2e3d98f5a21c58b4220627be923a97aee5db3cc71f39536ab31ac53960` |
+| 检测 `inference.json` | `0f1a7ec35da36173529c7a60238b7f7919e3831929c3f700ad90ad4896adecd5` |
+| `ppocrv6_dict.txt` | `b5f2bfe2bdd9448429e3e82b51c789775d9b42f2403d082b00662eb77e401c5d` |
+
+### Tiny 与 small
 
 small 检测训练在 `"task":"det"` 的配方中指定 `"det_model":"ppocrv6_small_det"`。small 配方可使用 PaddleOCR v3.7.0 的 Adam 耦合 L2 系数 `1e-5` 和 EMA 衰减上限 `0.9997`。`ocr-train --resume` 要求配方、模型和训练图像身份一致。独立检测评估使用相同模型标识，可加载 small 检查点或固定部署权重，small DB 框阈值为 `0.45`。从随机初态训练 small 时使用 `ocr-train`，续训使用原生检查点。 [官方 small 训练配方](https://github.com/PaddlePaddle/PaddleOCR/blob/b03f46425e8ff4442b268ce449e3eef758146cd4/configs/det/PP-OCRv6/PP-OCRv6_small_det.yml)
 
@@ -172,6 +203,7 @@ liuding-forge-vision ocr-val --recipe validation.json --weights PP-OCRv6_tiny_re
 ```powershell
 python tests/scripts/generate_ppocrv6_tiny_rec_reference.py <paddle-static-dir> <ppocrv6_tiny_dict.txt> <reference-dir>
 python tests/scripts/generate_ppocrv6_tiny_det_reference.py <paddle-det-static-dir> <reference-dir> --image <sample.png>
+python tests/scripts/generate_ppocrv6_tiny_det_reference.py <paddle-medium-det-static-dir> <medium-reference-dir> --capacity medium --image <sample.png>
 python tests/scripts/generate_ppocrv6_tiny_loss_reference.py <PaddleOCR-v3.7.0-checkout> <reference-dir>/training_loss.safetensors
 cmake -S . -B <build> -DJYPPX_LIUDING_BUILD_MODELS_OCR=ON -DJYPPX_LIUDING_BUILD_TESTS=ON -DJYPPX_LIUDING_OCR_REFERENCE_DIR=<reference-dir>
 cmake --build <build> --config Release --target jyppx_test_ppocrv6_tiny_rec
@@ -179,3 +211,5 @@ ctest --test-dir <build> -C Release -R PpOcrTiny --output-on-failure
 ```
 
 差分测试需要启用 `interop` 以读取开发夹具。固定部署测试覆盖检测和识别完整状态、不同输入形状的全量概率及 CTC 解码。训练损失夹具比较固定输入的各分项及梯度。`--image` 夹具生成额外依赖 Python OpenCV。
+
+将 `JYPPX_LIUDING_OCR_MEDIUM_DET_REFERENCE_DIR` 指向 medium 检测夹具目录，使用 `ctest -R PpOcrMediumDetectorReference` 对照 257 个部署状态、三个人工输入的完整收缩概率图和阈值掩码。提供 `--image` 可增加有文本的真实页面。
