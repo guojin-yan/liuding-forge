@@ -736,11 +736,41 @@ void save(const fs::path& path, const Json& metadata, const Module& model,
   auto& writer = archive.writer_for(kParticipant);
   writer.write_blob("metadata", bytes(metadata.dump()));
   if (capacity > kStateBytes) {
+    // Start with the live storages and room for archive framing. The recipe
+    // limit is an admission bound and can be much larger than this checkpoint.
+    constexpr std::uint64_t kFramingAllowance = 4U << 20U;
+    auto reservation = (std::min)(capacity, kFramingAllowance);
+    const auto account = [&](const Tensor& tensor) {
+      if (!tensor.defined() || reservation == capacity) return;
+      if (!tensor.has_storage()) {
+        reservation = capacity;
+        return;
+      }
+      reservation += (std::min)(
+          capacity - reservation,
+          static_cast<std::uint64_t>(tensor.storage().nbytes()));
+    };
+    for (const auto& parameter : model->parameters()) account(parameter);
+    for (const auto& buffer : model->buffers()) account(buffer);
+    for (const auto& entry : optimizer.state()) {
+      const auto& slot =
+          static_cast<const torch::optim::AdamParamState&>(*entry.second);
+      account(slot.exp_avg());
+      account(slot.exp_avg_sq());
+      account(slot.max_exp_avg_sq());
+    }
+    account(rng.cpu);
+    for (const auto& device_state : rng.cuda) account(device_state);
+    if (ema) account(ema->values());
+
     std::vector<std::byte> serialized;
-    serialized.reserve(capacity);
+    serialized.reserve(reservation);
     state.save_to([&](const void* data, std::size_t size) {
       if (size > capacity - serialized.size())
         throw j::ResourceExhausted("OCR serialized state exceeds its checkpoint budget");
+      // If framing exceeds the estimate, grow once to the existing bound.
+      if (size > serialized.capacity() - serialized.size())
+        serialized.reserve(capacity);
       if (size == 0) return size;
       if (data) {
         const auto* first = static_cast<const std::byte*>(data);
