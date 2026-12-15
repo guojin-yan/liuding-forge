@@ -107,6 +107,8 @@ Medium 检测训练使用 `recipes/vision/suite/ppocrv6-medium-det.json` 和 `pp
 
 微调配方可设 `"det_freeze_bn_stats": true` 固定 BatchNorm 统计量，并继续训练仿射参数。选择较低的学习率时应同步调整调度选项。检查点保留训练游标、Adam、随机数，以及配方启用的 EMA。检测评估模板为 `recipes/vision/suite/ppocrv6-medium-det-val.json`，接受 `--checkpoint` 或 `--weights`。`ocr` 和 `ocr-eval` 接受 `--det-model ppocrv6_medium_det --det-checkpoint`。`PpOcrV6MediumDet` 和 `create_ppocrv6_medium_det` 加载融合部署权重。 [官方检测部署包](https://paddle-model-ecology.bj.bcebos.com/paddlex/official_inference_model/paddle3.0.0/PP-OCRv6_medium_det_infer.tar)
 
+在 Windows 的 AMD Radeon PRO W7900（gfx1100）上，使用 AMD Clang 24.0.0、LibTorch 2.14.0 和 ROCm 10.1.0，开启 `JYPPX_LIUDING_VISION_GPU_KERNELS` 并编译 `gfx1100` 时，medium 检测训练可加速 DB 末层转置卷积的权重梯度。适用输入为批量 2、640×640、连续 FP32。其他尺寸、自动混合精度、严格确定性模式、图捕获和高阶求导沿用 ATen 计算。训练配方与检查点格式相同。
+
 ```powershell
 liuding-forge-vision ocr-train --recipe medium-det-finetune.json --init-weights medium_det/inference.pdiparams --steps 24 --checkpoint det-pause.checkpoint
 liuding-forge-vision ocr-train --recipe medium-det-finetune.json --resume det-pause.checkpoint --steps 40 --checkpoint det-last.checkpoint

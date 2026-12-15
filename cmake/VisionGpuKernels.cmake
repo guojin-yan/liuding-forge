@@ -4,7 +4,7 @@
 # Licensed under the Apache License, Version 2.0.
 
 # Only the SDK-only kernel needs a device compiler. Keep LibTorch/custom
-# autograd in the existing C++ toolchain, and embed the object in vision_ops.
+# autograd in the existing C++ toolchain, and embed each object in its owner.
 # This also works with the CMake 3.18 baseline and Windows HIP clang-cl builds.
 function(jyppx_add_vision_gpu_kernels target)
     if(NOT CMAKE_SIZEOF_VOID_P EQUAL 8 OR
@@ -94,6 +94,23 @@ function(jyppx_add_vision_gpu_kernels target)
             src/jyppx/liuding/vision/ops/${kernel}_launch.hpp
             "${source}" "${object}")
     endforeach()
+    # The DB weight reduction follows the FP32 order of this particular
+    # rocBLAS backend. Keep the object private to models_ocr.
+    if(JYPPX_LIUDING_BUILD_MODELS_OCR AND WIN32 AND backend STREQUAL "HIP"
+       AND Torch_VERSION STREQUAL "2.14.0" AND ROCM_VERSION_DEV STREQUAL "10.1.0"
+       AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND CMAKE_CXX_COMPILER_VERSION VERSION_EQUAL "24.0.0"
+       AND "gfx1100" IN_LIST JYPPX_LIUDING_VISION_GPU_ARCHITECTURES)
+        set(ocr_dir "${PROJECT_SOURCE_DIR}/src/jyppx/liuding/vision/models/ocr")
+        set(ocr_object "${kernel_dir}/db_upsample${CMAKE_CXX_OUTPUT_EXTENSION}")
+        add_custom_command(OUTPUT "${ocr_object}"
+            COMMAND "${CMAKE_COMMAND}" -E make_directory "${kernel_dir}"
+            COMMAND "${JYPPX_LIUDING_VISION_GPU_COMPILER}" ${flags}
+                -c "${ocr_dir}/db_upsample_kernel.cpp" -o "${ocr_object}"
+            DEPENDS "${ocr_dir}/db_upsample_kernel.cpp" "${ocr_dir}/db_upsample_launch.hpp"
+            VERBATIM)
+        set_source_files_properties("${ocr_object}" PROPERTIES EXTERNAL_OBJECT TRUE GENERATED TRUE)
+        set(JYPPX_OCR_DB_OBJECT "${ocr_object}" PARENT_SCOPE)
+    endif()
     target_compile_definitions(${target} PRIVATE JYPPX_VISION_GPU_KERNELS=1)
     message(STATUS "Native vision kernels: ${backend}, ${JYPPX_LIUDING_VISION_GPU_ARCHITECTURES}, ${JYPPX_LIUDING_VISION_GPU_COMPILER}")
 endfunction()

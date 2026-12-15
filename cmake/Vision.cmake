@@ -60,6 +60,12 @@ if(JYPPX_LIUDING_BUILD_MODELS_OCR)
         $<INSTALL_INTERFACE:include>)
     target_link_libraries(jyppx_liuding_models_ocr
         PUBLIC jyppx_liuding_core jyppx_liuding_nn PRIVATE jyppx_liuding_foundation)
+    if(JYPPX_OCR_DB_OBJECT)
+        target_sources(jyppx_liuding_models_ocr PRIVATE
+            src/jyppx/liuding/vision/models/ocr/db_upsample.cpp
+            "${JYPPX_OCR_DB_OBJECT}")
+        target_compile_definitions(jyppx_liuding_models_ocr PRIVATE JYPPX_OCR_DB_HIP=1)
+    endif()
     if(JYPPX_LIUDING_OCR_OPENCV)
         set(OpenCV_STATIC ON)
         find_package(OpenCV 5.1.0 EXACT CONFIG REQUIRED COMPONENTS core imgproc geometry)

@@ -1092,6 +1092,14 @@ if(TARGET jyppx::liuding::models_ocr)
         jyppx::liuding::models_ocr GTest::gtest_main)
     jyppx_apply_instrumentation(jyppx_test_ppocrv6_tiny_rec)
     jyppx_add_torch_runtime_dependency(jyppx_test_ppocrv6_tiny_rec)
+    if(JYPPX_OCR_DB_OBJECT)
+        target_sources(jyppx_test_ppocrv6_tiny_rec PRIVATE vision/test_ocr_db_upsample.cpp)
+        add_test(NAME PpOcrMediumDbUpsample
+            COMMAND jyppx_test_ppocrv6_tiny_rec --gtest_filter=PpOcrMedium.DbUpsample)
+        set_tests_properties(PpOcrMediumDbUpsample PROPERTIES
+            LABELS "models_ocr;training;gpu" RUN_SERIAL TRUE TIMEOUT 180
+            SKIP_REGULAR_EXPRESSION "\\[  SKIPPED \\]")
+    endif()
     add_test(NAME PpOcrTinyDetectorStemPooling
         COMMAND jyppx_test_ppocrv6_tiny_rec --gtest_filter=PpOcrTiny.DetectorStemPooling)
     add_test(NAME PpOcrTinyRejectsUnpinnedAssets

@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+- Windows W7900 的可选 HIP 内核支持 PP-OCRv6 medium 检测训练的 DB 末层权重梯度加速，适用于批量 2、640×640 的 FP32 训练。
+
 - PP-OCRv6 medium 识别支持原生 CTC 与 NRTR 训练、固定 Paddle 权重微调、Adam 检查点续训、裁片验证和整页 OCR。
 
 - PP-OCRv6 medium 检测支持原生 DB 训练、从固定 Paddle 部署权重微调、Adam 与 EMA 检查点续训、独立检测验证和整页 OCR。

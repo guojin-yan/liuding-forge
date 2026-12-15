@@ -27,6 +27,8 @@ python scripts/validation/dependency_manifest.py --file dependency-manifest.json
 
 同一选项还融合现代 YOLO 轴对齐检测损失内部的 FP32 目标分配数学，仅适用于 `assignment_alpha=0.5`、`assignment_beta=6` 且已通过完整目标校验的解码输出。原 ATen top-k、每目标最大值归一化、损失精度、梯度及资源上限保持；公开独立分配入口、其他指数、追踪及不适用类型或视图沿用既有路径。构建 `jyppx_test_vision_gpu_yolo`，运行 `NativeYoloGpu.*` 与原 `VisionYoloNumerics.*`。并列值的 top-k 索引仍由 LibTorch 后端选择，逐次轨迹一致性需独立验证；固定共同 top-k 决策的原生数学检查不能替代端到端轨迹或任务质量验证。
 
+同时构建 `models_ocr` 时，[Windows W7900 的 PP-OCRv6 medium 检测训练](docs/api/vision/ocr.md)可使用独立嵌入 `models_ocr` 的 HIP 对象。构建 `jyppx_test_ppocrv6_tiny_rec`，运行 `PpOcrMediumDbUpsample` 和三个容量的 `DetectionTraining` 测试。末层权重梯度依赖已核验的 rocBLAS FP32 分段顺序，更新后端时须重新对照原生梯度、真实训练末态和检查点续训。
+
 复用兼容的现有构建目录，保留其中的 generator、工具链和依赖路径；先检查目录内实际 `CMakeCache.txt` 的版本、配置和依赖身份，不能仅凭目录存在推定可复用。以下是已有兼容 Windows cache 时的增量构建示例：
 
 ```sh

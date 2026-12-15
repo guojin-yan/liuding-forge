@@ -5,6 +5,9 @@
 #include "detector_intracl.hpp"
 #include "lcnet_deploy.hpp"
 #include "lcnet_training.hpp"
+#ifdef JYPPX_OCR_DB_HIP
+#include "db_upsample.hpp"
+#endif
 
 #include <jyppx/liuding/foundation/error.hpp>
 #include <jyppx/liuding/vision/models/ocr/det_training.hpp>
@@ -253,7 +256,14 @@ struct DbMap : torch::nn::Module {
     return is_training() ? torch::where(value.isnan(), torch::zeros_like(value), value) : value;
   }
   Tensor forward(const Tensor& input) {
-    return up2(activate(norm(up1(activate(first->forward(input)))))).sigmoid();
+    const auto features = activate(norm(up1(activate(first->forward(input)))));
+#ifdef JYPPX_OCR_DB_HIP
+    if (is_training()) {
+      auto map = detail::try_db_upsample(features, up2->weight, up2->bias);
+      if (map.defined()) return map.sigmoid();
+    }
+#endif
+    return up2(features).sigmoid();
   }
   std::shared_ptr<ConvNorm> first;
   torch::nn::ConvTranspose2d up1{nullptr}, up2{nullptr};
