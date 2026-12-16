@@ -2,6 +2,8 @@
 // Product: 六丁炼算 (Liuding Forge)
 // Project alias: JYPPX Training Framework
 // Licensed under the Apache License, Version 2.0.
+#include "../../src/jyppx/liuding/vision/tasks/workflow/selection_metrics.hpp"
+
 #include <jyppx/liuding/core/runtime.hpp>
 #include <jyppx/liuding/data_image/geometry_trace.hpp>
 #include <jyppx/liuding/experiment/local_execution/process.hpp>
@@ -46,7 +48,7 @@ class Arguments {
   Arguments(const std::vector<std::string>& args) {
     static const std::set<std::string> flags{
         "random-init", "text",           "render", "crops",
-        "decode",      "no-annotations", "fuse"};
+        "decode",      "no-annotations", "fuse", "explain-selection"};
     for (std::size_t i = 2; i < args.size(); ++i) {
       const auto& key = args[i];
       if (!key.starts_with("--") || key.size() < 3)
@@ -118,10 +120,12 @@ std::filesystem::path Executable() {
   throw j::CompatibilityError("Vision process trials require Windows or Linux");
 #endif
 }
-std::string Read(const std::filesystem::path& path) {
+std::string Read(const std::filesystem::path& path,
+                 std::uintmax_t maximum = 64U << 20U) {
   auto size = std::filesystem::file_size(path);
-  if (size > (64U << 20U))
-    throw j::ResourceExhausted("CLI JSON exceeds 64 MiB");
+  if (size > maximum)
+    throw j::ResourceExhausted(
+        "CLI JSON exceeds " + std::to_string(maximum >> 20U) + " MiB");
   std::ifstream input(path, std::ios::binary);
   std::string text(size, '\0');
   input.read(text.data(), static_cast<std::streamsize>(size));
@@ -140,6 +144,33 @@ void Emit(const std::string& text, const std::string& output) {
   file << text << '\n';
   file.close();
   if (!file.good()) throw j::IoError("Cannot write CLI result");
+}
+J ExplainSelection(const t::RecipeSpec& recipe, const J& configured_maximize) {
+  const auto direction = t::detail::resolve_selection_direction(recipe);
+  const auto recommended =
+      t::detail::recommended_selection_maximize(direction.metric);
+  const bool has_validation = t::detail::has_validation_split(recipe);
+  J warning = nullptr;
+  if (has_validation && direction.maximize != recommended) {
+    warning = {
+        {"code", "nonstandard_selection_direction"},
+        {"field", "selection_maximize"},
+        {"message", "The configured selection direction differs from the "
+                    "usual direction for this metric. The configured "
+                    "direction remains in effect."}};
+  }
+  return {{"schema", "vision.selection_explanation/v1"},
+          {"validation_configured", has_validation},
+          {"early_stopping_enabled",
+           has_validation && recipe.early_stopping_patience != 0},
+          {"metric", direction.metric},
+          {"maximize", direction.maximize},
+          {"direction_source", recipe.selection_metric == "auto" ? "automatic"
+                              : configured_maximize.is_null() ? "legacy_default"
+                                                               : "explicit"},
+          {"configured_maximize", configured_maximize},
+          {"recommended_maximize", recommended},
+          {"warning", std::move(warning)}};
 }
 t::TaskBinding Binding(t::RecipeSpec& recipe, Arguments& args) {
   const auto weights = args.take("weights"), digest = args.take("sha256");
@@ -235,6 +266,7 @@ int Run(const std::vector<std::string>& argv) {
            "  template --model yolov8n --task detect --classes 80 --output "
            "recipe.json\n"
            "  check --recipe recipe.json [--output resolved.json]\n"
+           "  check --recipe recipe.json --explain-selection [--output selection.json]\n"
            "  train --recipe recipe.json --output run [--pause-after N]\n"
            "  resume --recipe recipe.json --checkpoint last.checkpoint "
            "--output new-run\n"
@@ -491,7 +523,19 @@ int Run(const std::vector<std::string>& argv) {
     return 0;
   }
   if(command=="track-eval") {namespace tr=t::tracking;auto gt=tr::read_mot_sequence(Path(args.require("ground-truth")),true);auto pred=tr::read_mot_sequence(Path(args.require("predictions")),false);auto output=args.take("output");args.check();std::map<std::int64_t,tr::TrackingFrame> merged;for(auto& f:gt)merged[f.frame_id]=std::move(f);for(auto& f:pred){auto& row=merged[f.frame_id];row.frame_id=f.frame_id;row.predictions=std::move(f.predictions);}std::vector<tr::TrackingFrame> frames;for(auto& [id,f]:merged)frames.push_back(std::move(f));Emit(J(tr::evaluate_tracking(frames)).dump(2),output);return 0;}
-  auto recipe = t::load_recipe(Path(args.require("recipe")));
+  const auto recipe_path = Path(args.require("recipe"));
+  const bool explain_selection =
+      command == "check" && args.flag("explain-selection");
+  J configured_maximize = nullptr;
+  auto recipe = [&] {
+    if (!explain_selection) return t::load_recipe(recipe_path);
+    const auto text = Read(recipe_path, 4U << 20U);
+    auto parsed = t::parse_recipe(
+        text, std::filesystem::absolute(recipe_path).parent_path());
+    configured_maximize =
+        J::parse(text).value("selection_maximize", J(nullptr));
+    return parsed;
+  }();
   if(command=="prepare-prompts"){auto prompts=J::parse(Read(Path(args.require("prompts")))).get<std::vector<std::string>>();auto output=args.require("output");args.check();Emit(t::input_context_json(*t::prepare_text_context(recipe,prompts)),output);return 0;}
   if(command=="extract-encoder"){auto binding=Binding(recipe,args);auto output=Path(args.require("output"));args.check();Emit(J{{"sha256",t::save_simmim_encoder(*binding.model,output,recipe.model.architecture)},{"artifact","encoder_initialization"}}.dump(2),{});return 0;}
   if(command=="track"){namespace tr=t::tracking;auto binding=Binding(recipe,args);auto source=Path(args.require("sequence"));auto sequence=J::parse(Read(source));auto output=Path(args.require("output"));auto kind=args.take("tracker","byte_track");auto reid_path=args.take("reid-recipe");args.check();if(sequence.at("schema")!="vision.sequence/v1"||sequence.at("frames").size()>1000000||(kind!="byte_track"&&kind!="bot_sort"))throw j::InvalidArgument("Invalid tracking sequence/profile");if(std::filesystem::exists(output)&&!std::filesystem::is_empty(output))throw j::InvalidArgument("Track output must be new/empty");std::filesystem::create_directories(output);tr::TrackerOptions options;options.kind=kind=="bot_sort"?tr::TrackerKind::bot_sort:tr::TrackerKind::byte_track;tr::Tracker tracker(options);tracker.reset(sequence.at("sequence_id").get<std::string>());std::optional<t::RecipeSpec> reid_recipe;std::optional<t::TaskBinding> reid;std::optional<im::VisionSample> previous;
@@ -516,7 +560,9 @@ int Run(const std::vector<std::string>& argv) {
     if (recipe.data.letterbox.canvas.width % capability.input_divisor ||
         recipe.data.letterbox.canvas.height % capability.input_divisor)
       throw j::InvalidArgument("Image size violates architecture divisor");
-    Emit(t::recipe_json(recipe), output);
+    Emit(explain_selection ? ExplainSelection(recipe, configured_maximize).dump(2)
+                           : t::recipe_json(recipe),
+         output);
     return 0;
   }
   if (command == "train" || command == "resume") {

@@ -1242,10 +1242,18 @@ void check_recipe(const RecipeSpec& r) {
   for (auto sigma : r.keypoint_sigmas)
     if (!std::isfinite(sigma) || sigma <= 0)
       throw InvalidArgument("Keypoint sigmas must be positive finite");
-  if (r.selection_metric != "auto" &&
-      !detail::selection_metric_available(r, r.selection_metric))
+  const auto selection = detail::resolve_selection_direction(r);
+  if (detail::is_reid_placeholder_loss(r, selection.metric)) {
+    if (detail::has_validation_split(r))
+      throw InvalidArgument(
+          "ReID selection_metric cannot use the placeholder validation.loss. "
+          "Set full_validation_metrics=true and select validation.rank1 or "
+          "validation.map (auto selects validation.rank1).");
+  } else if (r.selection_metric != "auto" &&
+             !detail::selection_metric_available(r, r.selection_metric)) {
     throw InvalidArgument(
         "Vision selection metric is unavailable for this task");
+  }
   if (!r.full_validation_metrics && r.selection_metric != "auto" &&
       r.selection_metric != "validation.loss")
     throw InvalidArgument(

@@ -51,7 +51,9 @@ RT-DETR 的 `rtdetr_data` 拉伸配置可在 `evaluation`、`prediction` 中分�
 
 YOLO26 无 NMS 后处理仍遵循显式的 `multi_label` 选项：默认 `false` 时，每个位置仅保留最高分的类别；`true` 时，按位置和类别的组合排序，同一位置可以输出多个类别。对照官方端到端检测的类别组合 TopK 时，应在 `evaluation` 中明确设置 `multi_label: true` 和相同的阈值、`max_detections`；独立预测使用 `prediction` 中的设置。原生路径仍执行自身的候选额度、几何过滤及坐标还原，不能仅凭该选项宣称整个后处理逐位一致。评估配置变化影响指标及模型选择，已有检查点的精确恢复身份检查仍适用。
 
-`save_best_checkpoint: false` 关闭指标改善时的 `best.checkpoint` 和 `best.safetensors` 发布；仍跟踪最佳指标并按 `save_interval_epochs` 保存周期检查点和 last。默认值为 `true`，关闭选择参与恢复身份。文件格式、保存内容和耗时仍应分别测量，不能仅凭保存频率推定不同框架的检查点工作量相同。
+`save_best_checkpoint` 默认为 `true`。验证指标改善后，`best.safetensors` 保存当轮参与验证的原始权重或 EMA 权重。`best.json` 记录指标、权重 SHA256、从 0 开始的评估轮次、评估更新步和完整检查点恢复步。跨轮累积时，`best.checkpoint` 等到首个空累积窗口发布，保存的是该窗口的训练状态。恢复步可能晚于评估步。
+
+`best.json` 的 `checkpoint` 为 `null` 时，当前最佳权重尚无对应的完整检查点。目录中可能仍有较早的 `best.checkpoint`，续训可使用已发布的 `last.checkpoint`。从完整检查点续训时，新目录继承最佳指标，新一轮指标改善后才生成该目录的最佳权重。设为 `false` 可关闭这三项输出，仍跟踪最佳指标、周期保存和最后检查点。该选项参与恢复身份。
 
 `ema.update_rule: "multiply-add-floating-only"` 使用 `decay*(1-exp(-updates/ramp_updates))`，先分别计算 shadow 与 source 的浮点乘积，再相加，并保留初始化时的整数及布尔缓冲区；临时 source 乘积最多保留当前一个张量，对应原始 RT-DETR 的更新顺序。默认 `lerp-copy-integral` 保留既有 lerp 和整数复制语义。C++ 的对应入口是 `ModelEmaOptions::update_rule` 与 `RecipeSpec::ema_update_rule`；该选择绑定配方及 EMA 检查点身份，不同规则不能互相恢复。
 
@@ -67,6 +69,7 @@ RT-DETR 检测配方可显式添加 `rtdetr_data: {}`，选择 uint8 RGB 的逐�
 liuding-forge-vision catalog --output catalog.json
 liuding-forge-vision template --model yolo26n --task detect --classes 2 --output train.json
 liuding-forge-vision check --recipe train.json --output resolved.json
+liuding-forge-vision check --recipe train.json --explain-selection
 liuding-forge-vision inspect --recipe train.json --decode --output data.json
 liuding-forge-vision preview --recipe train.json --samples 8 --output preview
 liuding-forge-vision train --recipe train.json --output runs/train-1
@@ -123,6 +126,10 @@ YOLO 检测 split 读取归一化的中心和宽高。官方转换器按六位�
 
 优化器支持 SGD、AdamW 和原生 MuSGD；`auto` 在训练前解析为 RCNN 的 SGD、YOLO26 的 MuSGD、其余的 AdamW，并保存解析后配方。参数按 decay/no-decay/bias 分组，可按名冻结模块及 BN/buffer，或配置差分学习率。冻结和权重初始化先于优化器与 EMA 绑定。
 
+固定梯度累积的学习率计划按训练采样器的批数计算，并纳入 `drop_last_training_batch` 和 `accumulation_tail`。计划为零或 `scheduler.warmup_updates` 大于等于计划更新数时，训练在初始化模型前报错。学习率按成功更新推进，AMP 溢出跳步不推进。YOLO26 动态预热仍按其批次规则运行。
+
+旧版保存的完整检查点要求调度计划相同才可精确恢复。若 `drop`、`carry` 或采样补齐改变了计划，使用原版本续训以保留原曲线，也可以用已有权重初始化新训练。
+
 `optimizer.name = "musgd"` 保留原 FP32 Newton-Schulz 运算；显式选择 `"musgd_bf16"` 使用融合 BF16 批处理正交化，可用 `muon_weight`、`sgd_weight` 设置两部分权重，默认均为 0.5。相同列数和缩放的矩阵分组计算，形状跨度过大时拆组，并在修改参数前检查批量 Gram 矩阵预算。`"musgd_bf16_separate"` 则使用 lerp 动量、逐矩阵 BF16 正交化，并保留各乘法、矩阵乘积、加法及最终缩放的独立舍入，适合对照采用该运算顺序的较早官方配方。其检查点数学身份为 `musgd/bf16-separate-ns/v1`；三种配置不能精确互相恢复，切换时须通过权重初始化开始新训练。三种配置均跳过缺失梯度，后端内核仍可能产生数值差异；配置名称本身不代表完整模型训练与官方实现等价或具有性能优势。
 
 schema2 配方可为 `musgd_bf16_separate` 显式设置 `optimizer.capture_directions: true`，复用保持原运算及布局的方向图，默认关闭。当前优化针对兼容清单中的 ROCm 2.14 开发组合；流程在训练期间持有独占的非默认 GPU 流，数据搬运、模型及优化器共用该流，并在退出时同步并恢复调用者的流。CPU、NVIDIA、其他 LibTorch 版本以及不适用的 dtype、布局、别名、autocast 或 BLAS 策略使用原算法。关闭时不新增配方字段或改变已有身份；开启参与训练恢复身份，schema1 或其他优化器拒绝此选项。
@@ -149,7 +156,9 @@ YOLOv8、YOLO11、YOLO12 的轴对齐检测配方在规范 JSON 后绑定 `yolo-
 
 `deterministic` 默认开启，在训练作用域要求确定性算法并关闭 cuDNN benchmark，结束后恢复调用方设置；缺少确定性实现的操作会明确失败，可显式关闭以运行此类模型。同一软硬件环境下的精确 CUDA 恢复还需设置 `CUBLAS_WORKSPACE_CONFIG=:4096:8`。`initial_loss_scale` 控制 CUDA FP16 的初始动态损失缩放，默认 65536；较短训练可显式降低它，避免初始化阶段多次溢出而尚未完成有效更新。两项设置都进入配方与恢复身份。
 
-`full_validation_metrics` 默认开启，验证损失之外再完整执行任务评估。自动选优使用分类 top1、检测/多标签 AP、语义 mIoU、深度 RMSE、ReID rank1 或重建 loss；关闭完整指标时使用验证损失。各任务分别使用框 AP、实例 mask AP、OKS AP 和精确四边形 AP，报告逐类与 PR 数据。诊断混淆矩阵另用明确的 box IoU/置信度口径，不将其当作 mask/pose/OBB AP。
+`full_validation_metrics` 默认开启，验证损失之外再完整执行任务评估。自动选优使用分类 top1、检测或多标签 AP、语义 mIoU、深度 RMSE、ReID rank1 或重建 loss。提供有效验证损失的任务关闭完整指标时按验证损失自动选优。[ReID 有验证集时需保留完整指标](extensions.md)。各任务分别使用框 AP、实例 mask AP、OKS AP 和精确四边形 AP，报告逐类与 PR 数据。诊断混淆矩阵另用明确的框 IoU 和置信度口径。
+
+`check --explain-selection` 输出选优和早停共用的有效指标、比较方向和来源。选择 `auto` 时由任务推导方向。显式指定指标时沿用 `selection_maximize`，省略该字段仍使用兼容默认值 `true`。报告会提示非惯用方向，例如最大化验证损失，并给出 `recommended_maximize`。它不改动配方、训练决策或调参的 `maximize`。普通 `check` 仍输出可回读的配方。要区分显式配置和省略字段，请检查原始配方。
 
 检测及几何任务同时报告 AP50，可通过 `validation.ap50` 选优或调参；评估报告保存 score/candidate/max_det、空类排除和密集目标容量诊断。指标的逐图逐类容量取配方的 `evaluation.max_detections`。姿态的 `keypoint_sigmas` 同时进入训练损失和 OKS，17 点人体模板显式采用 COCO sigmas；留空采用均匀 `1/K`，自定义骨架应提供自己的数值。分类 top1/top5 使用全部类别，不受展示过滤影响。
 

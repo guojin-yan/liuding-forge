@@ -10,6 +10,8 @@
 #include "ordered_content_hashes.hpp"
 #include "rtdetr_validation.hpp"
 #include "run_ledger.hpp"
+#include "selection_metrics.hpp"
+#include "update_plan.hpp"
 #include "yolo_validation.hpp"
 
 #include <jyppx/liuding/data/samplers/random_sampler.hpp>
@@ -537,6 +539,34 @@ TrainResult train_vision(const TrainRequest& request) {
   detail::MuSgdWorkflowStream direction_stream(
       r.musgd_capture_directions || r.model.capture_pose_flow, r.device);
   auto source = Read(r, request.stop, request.phase_observer);
+  if (source.train->size() == 0)
+    throw InvalidArgument("Training dataset is empty");
+  std::shared_ptr<data::samplers::Sampler> sampler =
+      std::make_shared<data::samplers::RandomSampler>(source.train->size(),
+                                                      r.seed);
+  if (r.model.task == TaskKind::reid)
+    sampler = make_identity_sampler(source.identities, r.batch_size, 2, r.seed);
+  if (r.rectangular_batches) {
+    if (r.model.task == TaskKind::classify)
+      throw InvalidArgument(
+          "Rectangular ordering requires indexed detection extents");
+    sampler = make_rect_sampler(source.extents, r.batch_size, r.seed);
+  }
+  const auto training_samples = sampler->size();
+  const auto batches = training_samples / r.batch_size +
+                       (!r.drop_last_training_batch &&
+                        training_samples % r.batch_size != 0);
+  if (!batches)
+    throw InvalidArgument("Training tail policy would discard every sample");
+  auto schedule = r.scheduler;
+  if (!r.yolo26_warmup.enabled) {
+    schedule.total_updates = detail::planned_fixed_updates(
+        batches, r.accumulate_steps, r.epochs, r.accumulation_tail);
+    if (schedule.warmup_updates >= schedule.total_updates)
+      throw InvalidArgument(
+          "scheduler.warmup_updates must be less than the planned optimizer update count (" +
+          std::to_string(schedule.total_updates) + ")");
+  }
   r.data.size_divisor =
       static_cast<std::uint32_t>(describe_binding(r.model).input_divisor);
   r.data.rectangular = r.rectangular_batches;
@@ -557,21 +587,9 @@ TrainResult train_vision(const TrainRequest& request) {
   // Resolution happens before run identity, optimizer creation and checkpoint
   // binding.
   if (r.selection_metric == "auto") {
-    r.selection_metric =
-        r.full_validation_metrics
-            ? (r.model.task == TaskKind::classify ? "validation.top1"
-               : r.model.task == TaskKind::classify_multilabel
-                   ? "validation.map"
-               : r.model.task == TaskKind::semantic_segment ? "validation.miou"
-               : r.model.task == TaskKind::depth            ? "validation.rmse"
-               : r.model.task == TaskKind::reid             ? "validation.rank1"
-               : r.model.task == TaskKind::pretrain_simmim  ? "validation.loss"
-                                                            : "validation.map")
-            : "validation.loss";
-    r.selection_maximize = r.selection_metric != "validation.loss" &&
-                           r.selection_metric != "validation.rmse" &&
-                           r.selection_metric != "validation.mae" &&
-                           r.selection_metric != "validation.absrel";
+    const auto direction = detail::resolve_selection_direction(r);
+    r.selection_metric = direction.metric;
+    r.selection_maximize = direction.maximize;
   }
   const auto recipe_id = recipe_identity(r);
   const auto run_id =
@@ -702,15 +720,6 @@ TrainResult train_vision(const TrainRequest& request) {
     optimizer_checkpoint = concrete;
   } else
     throw InvalidArgument("Optimizer was not resolved before native binding");
-  const auto training_samples = source.train->size();
-  if (training_samples == 0) throw InvalidArgument("Training dataset is empty");
-  const auto batches =
-      r.drop_last_training_batch
-          ? training_samples / static_cast<std::uint64_t>(r.batch_size)
-          : 1U + (training_samples - 1U) /
-                     static_cast<std::uint64_t>(r.batch_size);
-  if (batches == 0)
-    throw InvalidArgument("Training tail policy would discard every sample");
   std::shared_ptr<training::SchedulerAdapter> scheduler;
   training::TrainingBatchPolicy training_batch_policy;
   std::string training_batch_policy_id;
@@ -806,14 +815,6 @@ TrainResult train_vision(const TrainRequest& request) {
       return static_cast<std::size_t>(accumulation_steps);
     };
   } else {
-    const auto updates =
-        (batches + r.accumulate_steps - 1U) / r.accumulate_steps;
-    if (!updates ||
-        r.epochs > static_cast<std::uint64_t>((std::numeric_limits<I>::max)()) /
-                       updates)
-      throw ResourceExhausted("Planned optimizer update count exceeds int64");
-    auto schedule = r.scheduler;
-    schedule.total_updates = r.epochs * updates;
     scheduler = std::make_shared<training::SchedulerAdapter>(
         std::make_shared<WarmupCosineLrScheduler>(optimizer, schedule));
   }
@@ -829,17 +830,6 @@ TrainResult train_vision(const TrainRequest& request) {
   p.memory.target_device = r.device;
   p.memory.pin_memory = r.pin_memory;
   p.memory.non_blocking = r.non_blocking_transfer;
-  std::shared_ptr<data::samplers::Sampler> sampler =
-      std::make_shared<data::samplers::RandomSampler>(source.train->size(),
-                                                      r.seed);
-  if (r.model.task == TaskKind::reid)
-    sampler = make_identity_sampler(source.identities, r.batch_size, 2, r.seed);
-  if (r.rectangular_batches) {
-    if (r.model.task == TaskKind::classify)
-      throw InvalidArgument(
-          "Rectangular ordering requires indexed detection extents");
-    sampler = make_rect_sampler(source.extents, r.batch_size, r.seed);
-  }
   auto train_data =
       make_yolo_data_pipeline(source.train, p, r.data, std::move(sampler));
   auto val_options = yolo_evaluation_options(r.data);
@@ -904,6 +894,13 @@ TrainResult train_vision(const TrainRequest& request) {
                                        : r.accumulation_reduction;
   options.precision = r.precision;
   options.gradient_clip_norm = r.gradient_clip_norm;
+  // A selected evaluation can outlive several epochs before a safe checkpoint.
+  J best_artifacts;
+  std::optional<std::uint64_t> validated_epoch;
+  std::uint64_t checkpoint_step = 0;
+  const auto publish_best_metadata = [&] {
+    Save(request.output / "best.json", best_artifacts.dump(2));
+  };
   training::FitRequest fit;
   fit.event_observer = request.event_observer;
   fit.training_batch_policy_id = std::move(training_batch_policy_id);
@@ -997,29 +994,62 @@ TrainResult train_vision(const TrainRequest& request) {
             *teacher, nn::ModelCheckpointParticipantOptions{
                           .participant_id = "model.teacher"}));
   if (ema) fit.optimizer_update_participants.push_back(ema);
+  if (selection && r.save_best_checkpoint) {
+    fit.event_observer = [&](const training::CallbackEvent& event) {
+      if (event.kind == training::CallbackEventKind::validation_finished &&
+          !request.stop.stop_requested())
+        validated_epoch = event.epoch;
+      if (event.kind == training::CallbackEventKind::checkpoint_started)
+        checkpoint_step = event.global_step;
+      if (request.event_observer) request.event_observer(event);
+      if (event.kind != training::CallbackEventKind::epoch_finished ||
+          validated_epoch != event.epoch)
+        return;
+      const auto state = selection->state();
+      if (!state.last_improved || state.best_epoch != event.epoch ||
+          state.best_step != event.global_step)
+        return;
+      const auto* role = r.ema ? "ema" : "raw";
+      const auto digest = save_vision_weights(
+          *eval_binding.model, request.output / "best.safetensors",
+          {{"architecture", r.model.architecture},
+           {"variant", r.model.variant},
+           {"role", role},
+           {"evaluation_epoch", std::to_string(state.best_epoch)},
+           {"evaluation_step", std::to_string(state.best_step)}},
+          r.initialization.max_bytes);
+      best_artifacts = {
+          {"schema", "vision.best_artifacts/v1"},
+          {"evaluation_epoch", state.best_epoch},
+          {"evaluation_step", state.best_step},
+          {"metric", r.selection_metric},
+          {"value", state.best_value},
+          {"weights", {{"file", "best.safetensors"}, {"role", role},
+                       {"sha256", digest}}},
+          {"checkpoint", nullptr}};
+      publish_best_metadata();
+    };
+  }
   if (selection)
-    fit.checkpoint_action = [selection, path = request.output, binding,
-                             eval_binding,
-                             r](const training::CheckpointCoordinator& c) {
-      if (r.save_best_checkpoint && selection->state().last_improved) {
-        training::FileCheckpointStore store(path / "best.checkpoint",
+    fit.checkpoint_action = [&](const training::CheckpointCoordinator& c) {
+      if (!best_artifacts.is_null() && best_artifacts["checkpoint"].is_null()) {
+        training::FileCheckpointStore store(request.output / "best.checkpoint",
                                             VisionCheckpointOptions());
         c.save(store);
-        save_vision_weights(*eval_binding.model, path / "best.safetensors",
-                            {{"architecture", r.model.architecture},
-                             {"variant", r.model.variant},
-                             {"role", r.ema ? "ema" : "raw"}},
-                            r.initialization.max_bytes);
+        best_artifacts["checkpoint"] = {{"file", "best.checkpoint"},
+                                         {"resume_step", checkpoint_step}};
+        publish_best_metadata();
       }
       if (r.save_interval_epochs &&
           (selection->state().observations % r.save_interval_epochs) == 0) {
         training::FileCheckpointStore periodic(
-            path / ("epoch-" + std::to_string(selection->state().observations) +
-                    ".checkpoint"),
+            request.output /
+                ("epoch-" + std::to_string(selection->state().observations) +
+                 ".checkpoint"),
             VisionCheckpointOptions());
         c.save(periodic);
       }
-      training::FileCheckpointStore store(path / "last.checkpoint",
+      training::FileCheckpointStore store(request.output / "last.checkpoint",
                                           VisionCheckpointOptions());
       c.save(store);
     };
@@ -1060,8 +1090,11 @@ TrainResult train_vision(const TrainRequest& request) {
                     : 0.;
   auto last = request.output / "last.checkpoint";
   phase("final_artifacts.started");
-  training::FileCheckpointStore store(last, VisionCheckpointOptions());
-  trainer.save_checkpoint(store);
+  {
+    // Release the committed archive before serializing exported weights.
+    training::FileCheckpointStore store(last, VisionCheckpointOptions());
+    trainer.save_checkpoint(store);
+  }
   trainer.close();
   Save(request.output / "training.json",
        J{{"schema", "vision.training_result/v1"},
@@ -1131,7 +1164,7 @@ TrainResult train_vision(const TrainRequest& request) {
   Save(request.output / "weights.json", artifacts.dump(2));
   if (!request.stop.stop_requested()) {
     for (auto name :
-         {"training.json", "initialization.json", "weights.json",
+         {"training.json", "initialization.json", "weights.json", "best.json",
           "validation.json", "metrics.json", "metrics.csv", "report.html",
           "diagnostics.json", "performance.json", "last.safetensors",
           "ema.safetensors", "best.safetensors"})

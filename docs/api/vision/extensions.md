@@ -139,7 +139,7 @@ YOLO26 的 `positive-area-bce-dice` 分割配方还可选择 `segmentation_targe
 
 `optimizer.weight_decay_overrides` 可显式覆盖指定参数或模块子树的权重衰减，例如 `[{"prefix":"model.enc_norm.weight","weight_decay":0.0001}]`。最长的点分隔前缀匹配生效，覆盖值为 batch 缩放后的绝对值，每条规则必须匹配至少一个可训练参数。规则参与配方和检查点身份；空规则列表沿用既有分组。
 
-`selection_metric` 与调参 `objective` 使用同一份任务指标约束，指标名称带 `validation.` 前缀，并要求开启 `full_validation_metrics`；`validation.loss` 适用于全部任务。
+`selection_metric` 与调参 `objective` 使用同一份任务指标约束。下表指标名称带 `validation.` 前缀，需设置 `full_validation_metrics: true`。提供有效验证损失的任务也可使用 `validation.loss`。
 
 | 任务 | 可用的任务指标 |
 | --- | --- |
@@ -149,6 +149,8 @@ YOLO26 的 `positive-area-bce-dice` 分割配方还可选择 `segmentation_targe
 | 语义分割 | miou、pixel_accuracy |
 | 深度 | mae、rmse；非相对逆深度还支持 absrel、delta1 |
 | ReID | rank1、map |
+
+ReID 的验证损失是零占位值。有验证集时保留 `selection_metric: "auto"` 可按 Rank-1 选优，也可显式选择 `validation.rank1` 或 `validation.map`，并将 `selection_maximize` 设为 `true`。调参时可用这两个检索指标或 `training.loss`，其中 `training.loss` 可用于无验证集的训练配方。
 
 例如语义分割选用 `validation.miou`，深度选用 `validation.rmse`。显式指定指标时由 `selection_maximize` 或搜索 `maximize` 设置方向；深度误差与 loss 应取最小值。
 

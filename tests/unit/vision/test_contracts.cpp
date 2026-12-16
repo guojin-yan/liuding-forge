@@ -4,11 +4,13 @@
 // Licensed under the Apache License, Version 2.0.
 
 #include "../../../src/jyppx/liuding/vision/ops/target_grouping.hpp"
+#include "../../../src/jyppx/liuding/vision/tasks/workflow/selection_metrics.hpp"
 
 #include <jyppx/liuding/foundation/error.hpp>
 #include <jyppx/liuding/models/dino.hpp>
 #include <jyppx/liuding/models/efficientnetv2.hpp>
 #include <jyppx/liuding/nn/recompute.hpp>
+#include <jyppx/liuding/training/callbacks/early_stopping_callback.hpp>
 #include <jyppx/liuding/vision/models/extended/rtdetr.hpp>
 #include <jyppx/liuding/vision/ops/assignment.hpp>
 #include <jyppx/liuding/vision/ops/boxes.hpp>
@@ -23,8 +25,10 @@
 #include <jyppx/liuding/vision/tasks/tracking/metrics.hpp>
 #include <jyppx/liuding/vision/tasks/tracking/tracker.hpp>
 #include <jyppx/liuding/vision/tasks/training/advanced.hpp>
+#include <jyppx/liuding/vision/tasks/training/model_selection.hpp>
 #include <jyppx/liuding/vision/tasks/training/strategy.hpp>
 #include <jyppx/liuding/vision/tasks/workflow/binding.hpp>
+#include <jyppx/liuding/vision/tasks/workflow/search.hpp>
 #include <jyppx/liuding/vision/tasks/workflow/suite.hpp>
 
 #include <torch/torch.h>
@@ -50,6 +54,133 @@ class VisionContracts : public ::testing::Test {
  protected:
   void SetUp() override { torch::set_num_threads(1); }
 };
+
+TEST_F(VisionContracts, AutomaticSelectionKeepsTaskDirections) {
+  const std::pair<t::TaskKind, std::string_view> tasks[]{
+      {t::TaskKind::detect, "validation.map"},
+      {t::TaskKind::instance_segment, "validation.map"},
+      {t::TaskKind::pose, "validation.map"},
+      {t::TaskKind::obb, "validation.map"},
+      {t::TaskKind::classify, "validation.top1"},
+      {t::TaskKind::classify_multilabel, "validation.map"},
+      {t::TaskKind::semantic_segment, "validation.miou"},
+      {t::TaskKind::depth, "validation.rmse"},
+      {t::TaskKind::reid, "validation.rank1"},
+      {t::TaskKind::pretrain_simmim, "validation.loss"}};
+  t::RecipeSpec recipe;
+  for (const auto& [task, metric] : tasks) {
+    SCOPED_TRACE(metric);
+    recipe.model.task = task;
+    recipe.full_validation_metrics = true;
+    EXPECT_EQ(t::detail::resolve_selection_direction(recipe).metric, metric);
+    EXPECT_EQ(t::detail::resolve_selection_direction(recipe).maximize,
+              task != t::TaskKind::depth && task != t::TaskKind::pretrain_simmim);
+    recipe.full_validation_metrics = false;
+    EXPECT_EQ(t::detail::resolve_selection_direction(recipe).metric,
+              "validation.loss");
+    EXPECT_FALSE(t::detail::resolve_selection_direction(recipe).maximize);
+  }
+  for (const auto* metric : {"validation.loss", "validation.rmse",
+                             "validation.mae", "validation.absrel"})
+    EXPECT_FALSE(t::detail::recommended_selection_maximize(metric));
+}
+
+TEST_F(VisionContracts, ReidSearchRejectsPlaceholderObjectiveBeforeExecution) {
+  t::RecipeSpec recipe;
+  recipe.schema_version = 2;
+  recipe.model.architecture = "reid_resnet50";
+  recipe.model.task = t::TaskKind::reid;
+  recipe.model.num_classes = 2;
+  recipe.extension.training_manifest = "train.json";
+  recipe.extension.validation_manifest = "validation.json";
+  ASSERT_NO_THROW(t::check_recipe(recipe));
+  EXPECT_FALSE(t::detail::selection_metric_available(recipe, "validation.loss"));
+
+  const auto root = std::filesystem::temp_directory_path() /
+                    ("liuding-reid-search-" +
+                     std::to_string(std::chrono::steady_clock::now()
+                                        .time_since_epoch().count()));
+  ASSERT_FALSE(std::filesystem::exists(root));
+  struct Cleanup {
+    std::filesystem::path path;
+    ~Cleanup() {
+      std::error_code error;
+      std::filesystem::remove_all(path, error);
+    }
+  } cleanup{root};
+  const t::SearchOptions options{
+      .space = {{.field = "learning_rate", .lower = .001, .upper = .001}},
+      .trials = 1,
+      .objective = "validation.loss"};
+  auto reject = [&](auto&& action) {
+    try {
+      action();
+      ADD_FAILURE() << "Expected early rejection of the ReID search objective";
+    } catch (const InvalidArgument& error) {
+      EXPECT_NE(std::string_view(error.what()).find("ReID search objective"),
+                std::string_view::npos);
+    }
+  };
+  bool executed = false;
+  reject([&] {
+    t::search_vision(recipe, options, root / "search",
+                     [&](const auto&, const auto&, auto) {
+                       executed = true;
+                       return t::SearchObservation{};
+                     });
+  });
+  reject([&] {
+    t::execute_vision_trial(recipe, root / "trial", options.objective,
+                            [&](const auto&) { executed = true; });
+  });
+  EXPECT_FALSE(executed);
+  EXPECT_FALSE(std::filesystem::exists(root));
+}
+
+TEST_F(VisionContracts, SelectionAndEarlyStoppingUseTheSameDirection) {
+  namespace tc = training::callbacks;
+  auto run = [](bool maximize, double min_delta, std::span<const double> losses,
+                std::uint64_t expected_best, std::uint64_t expected_stop) {
+    t::RecipeSpec recipe;
+    recipe.full_validation_metrics = false;
+    if (maximize) {
+      recipe.selection_metric = "validation.loss";
+      recipe.selection_maximize = true;
+    }
+    const auto direction = t::detail::resolve_selection_direction(recipe);
+    ASSERT_EQ(direction.maximize, maximize);
+    t::ModelSelectionCallback selection({.monitor = std::string(direction.metric),
+                                         .maximize = direction.maximize,
+                                         .min_delta = min_delta,
+                                         .save_interval_epochs = 0});
+    tc::EarlyStoppingCallback stopping({
+        .monitor = std::string(direction.metric),
+        .patience = 1,
+        .min_delta = min_delta,
+        .mode = direction.maximize ? tc::EarlyStoppingMode::maximize
+                                   : tc::EarlyStoppingMode::minimize});
+    for (std::uint64_t epoch = 0; epoch < losses.size(); ++epoch) {
+      const training::CallbackEvent event{
+          .kind = training::CallbackEventKind::epoch_finished,
+          .phase = training::CallbackPhase::training,
+          .epoch = epoch,
+          .global_step = epoch + 1,
+          .metrics = {{"validation.loss", losses[epoch]}}};
+      selection.handle(event);
+      const auto stop = stopping.handle(event);
+      EXPECT_EQ(stop.kind == training::CallbackCommandKind::stop,
+                epoch == expected_stop);
+    }
+    EXPECT_EQ(selection.state().best_epoch, expected_best);
+    EXPECT_DOUBLE_EQ(selection.state().best_value, losses[expected_best]);
+  };
+  const double losses[]{0.40, 0.30, 0.35};
+  const double losses_with_tie[]{0.40, 0.30, 0.35, 0.30};
+  const double exact_delta[]{0.50, 0.375, 0.375};
+  run(false, 0, losses_with_tie, 1, 3);
+  run(true, 0, losses, 0, 2);
+  run(false, 0.125, exact_delta, 0, 2);
+}
 
 TEST_F(VisionContracts,
        DisabledCompositionPreservesDenseTargetsAndChecksLimits) {
@@ -791,6 +922,12 @@ TEST_F(VisionContracts, SelectionMetricsFollowTaskAndDepthAlignment) {
     for (const auto& metric : metrics) {
       recipe.selection_metric = metric;
       EXPECT_NO_THROW(t::check_recipe(recipe)) << metric;
+    }
+    if (task != t::TaskKind::reid) {
+      recipe.full_validation_metrics = false;
+      recipe.selection_metric = "validation.loss";
+      EXPECT_NO_THROW(t::check_recipe(recipe));
+      recipe.full_validation_metrics = true;
     }
     recipe.selection_metric = "validation.unknown";
     EXPECT_THROW(t::check_recipe(recipe), InvalidArgument);

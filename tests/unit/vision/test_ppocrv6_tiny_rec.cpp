@@ -3,6 +3,7 @@
 // Project alias: JYPPX Training Framework
 // Licensed under the Apache License, Version 2.0.
 #include "../../../src/jyppx/liuding/vision/models/ocr/detector_stem_pool.hpp"
+#include "../../../tools/vision/ocr_gradient_check.hpp"
 
 #include <jyppx/liuding/foundation/error.hpp>
 #include <jyppx/liuding/foundation/random.hpp>
@@ -25,6 +26,7 @@
 #include <algorithm>
 #include <bit>
 #include <cstring>
+#include <limits>
 #include <map>
 #include <sstream>
 
@@ -39,6 +41,98 @@
 
 namespace jyppx::liuding::models::ocr {
 namespace {
+
+void CheckAdamGradientGuard(const torch::Device& device) {
+  torch::nn::Module model;
+  const auto options = torch::TensorOptions().device(device);
+  auto first = model.register_parameter("first", torch::ones({8}, options));
+  auto middle = model.register_parameter("middle", torch::ones({8}, options));
+  auto last = model.register_parameter("last", torch::ones({8}, options));
+  auto unused = model.register_parameter("unused", torch::ones({8}, options));
+  auto frozen = model.register_parameter("frozen", torch::ones({8}, options), false);
+  frozen.mutable_grad() = torch::full_like(frozen, std::numeric_limits<float>::infinity());
+  std::vector<torch::optim::OptimizerParamGroup> groups;
+  groups.emplace_back(std::vector<Tensor>{last, unused});
+  groups.emplace_back(std::vector<Tensor>{middle, first});
+  torch::optim::Adam optimizer(groups, torch::optim::AdamOptions(.001));
+  const auto managed = std::array{last, middle, first};
+
+  (last.sum() + middle.sum() + first.sum()).backward();
+  ASSERT_NO_THROW(vision_ocr_cli::detail::check_adam_gradients(optimizer, model, "rec", 0, 0));
+  optimizer.step();
+
+  struct State {
+    Tensor parameter, average, squared_average;
+    std::int64_t step;
+  };
+  const auto snapshot = [&] {
+    std::vector<State> values;
+    for (const auto& parameter : managed) {
+      const auto& state = static_cast<const torch::optim::AdamParamState&>(
+          *optimizer.state().at(parameter.unsafeGetTensorImpl()));
+      values.push_back({parameter.detach().clone(), state.exp_avg().clone(),
+                        state.exp_avg_sq().clone(), state.step()});
+    }
+    return values;
+  };
+  const auto before = snapshot();
+  const auto verify = [&] {
+    const auto after = snapshot();
+    for (std::size_t i = 0; i < before.size(); ++i) {
+      EXPECT_TRUE(torch::equal(before[i].parameter, after[i].parameter));
+      EXPECT_TRUE(torch::equal(before[i].average, after[i].average));
+      EXPECT_TRUE(torch::equal(before[i].squared_average, after[i].squared_average));
+      EXPECT_EQ(before[i].step, after[i].step);
+    }
+    EXPECT_EQ(optimizer.state().size(), 3U);
+    EXPECT_FALSE(unused.grad().defined());
+    EXPECT_FALSE(frozen.requires_grad());
+  };
+  const std::array names{"last", "middle", "first"};
+  for (std::size_t i = 0; i < managed.size(); ++i) {
+    for (const auto abnormal : {std::numeric_limits<float>::quiet_NaN(),
+                                std::numeric_limits<float>::infinity(),
+                                -std::numeric_limits<float>::infinity()}) {
+      SCOPED_TRACE(i);
+      optimizer.zero_grad();
+      const auto hook = managed[i].register_hook(
+          [=](const Tensor& grad) { return torch::full_like(grad, abnormal); });
+      const auto loss = (last.sum() + middle.sum() + first.sum()) * 0;
+      ASSERT_EQ(loss.item<float>(), 0);
+      loss.backward();
+      managed[i].remove_hook(hook);
+      try {
+        vision_ocr_cli::detail::check_adam_gradients(optimizer, model, "det", 7, 2);
+        optimizer.step();
+        ADD_FAILURE() << "Adam accepted a nonfinite gradient";
+      } catch (const NumericalError& error) {
+        EXPECT_NE(std::string_view(error.what()).find(
+                      std::string("task=det step=7 batch_index=2 parameter=") + names[i]),
+                  std::string_view::npos);
+      }
+      verify();
+    }
+  }
+  optimizer.zero_grad();
+  ((last.sum() + middle.sum() + first.sum()) * 0).backward();
+  ASSERT_NO_THROW(vision_ocr_cli::detail::check_adam_gradients(optimizer, model, "rec", 8, 0));
+  verify();
+}
+
+TEST(PpOcrTiny, AdamGradientGuard) {
+  CheckAdamGradientGuard(torch::Device(torch::kCPU));
+  using vision_ocr_cli::detail::first_nonfinite_adam_gradient;
+  const std::array gradients{
+      Tensor{}, torch::empty({0}), torch::zeros({2, 3}).transpose(0, 1)};
+  EXPECT_FALSE(first_nonfinite_adam_gradient(gradients));
+  gradients.back().select(0, 0).fill_(std::numeric_limits<float>::quiet_NaN());
+  EXPECT_EQ(first_nonfinite_adam_gradient(gradients), 2U);
+}
+
+TEST(PpOcrTiny, AdamGradientGuardGpu) {
+  if (!torch::cuda::is_available()) GTEST_SKIP() << "CUDA runtime unavailable";
+  CheckAdamGradientGuard(torch::Device(torch::kCUDA, 0));
+}
 
 TEST(PpOcrTiny, DetectorStemPooling) {
   constexpr auto nan_first = std::bit_cast<float>(std::uint32_t{0x7fc00001});

@@ -19,6 +19,15 @@
 namespace jyppx::liuding::vision::tasks {
 namespace {
 using J = nlohmann::json;
+void CheckReidSearchObjective(const RecipeSpec& recipe,
+                              std::string_view objective) {
+  if (detail::is_reid_placeholder_loss(recipe, objective))
+    throw InvalidArgument(
+        "ReID search objective cannot use the placeholder validation.loss. "
+        "For a validation objective, set full_validation_metrics=true and "
+        "use validation.rank1 or validation.map. For a training objective, "
+        "use training.loss.");
+}
 double& Continuous(RecipeSpec& r, const std::string& name) {
   if (name == "learning_rate") return r.optimizer.learning_rate;
   if (name == "momentum") return r.optimizer.momentum;
@@ -122,16 +131,12 @@ SearchObservation execute_vision_trial(const RecipeSpec& r,
                                        TrialTrainingExecutor launcher,
                                        std::stop_token stop) {
   check_recipe(r);
+  CheckReidSearchObjective(r, objective);
   if (objective != "training.loss" &&
       !detail::selection_metric_available(r, objective))
     throw InvalidArgument(
         "Vision trial objective is unavailable for this task");
-  const bool has_validation = !r.extension.training_manifest.empty()
-                                  ? !r.extension.validation_manifest.empty()
-                              : r.model.task == TaskKind::classify
-                                  ? !r.classification_validation_root.empty()
-                                  : r.validation.has_value();
-  if (objective.starts_with("validation.") && !has_validation)
+  if (objective.starts_with("validation.") && !detail::has_validation_split(r))
     throw InvalidArgument(
         "Validation search objective requires a validation split");
   if (objective != "training.loss" && objective != "validation.loss" &&
@@ -220,6 +225,7 @@ SearchResult search_vision(const RecipeSpec& base, const SearchOptions& o,
       o.elite_size > 1000 || !std::isfinite(o.mutation_sigma) ||
       o.mutation_sigma <= 0 || o.mutation_sigma > 1 || o.objective.empty())
     throw InvalidArgument("Invalid native search space/budget");
+  CheckReidSearchObjective(base, o.objective);
   std::set<std::string> names;
   auto copy = base;
   for (const auto& p : o.space) {

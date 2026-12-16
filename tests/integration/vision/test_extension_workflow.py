@@ -149,6 +149,48 @@ def main():
                                        teacher_sha256=teacher['sha256'], feature_outputs=True,
                                        feature_projection=512, feature_distillation_weight=.5)
         recipe_path = write('recipe.json', recipe)
+        if task == 'reid':
+            for name, patch in [
+                ('automatic', {'full_validation_metrics': False}),
+                ('explicit', {'selection_metric': 'validation.loss'}),
+            ]:
+                bad = write(f'{name}-loss.json', dict(recipe, **patch))
+                output = root / f'{name}-loss-output'
+                for command in ['check', 'train']:
+                    extra = ['--output', output] if command == 'train' else []
+                    error = run(f'{name}-{command}-loss', command, '--recipe', bad,
+                                *extra, succeeds=False)
+                    assert b'selection_metric' in error and b'validation.loss' in error, error
+                    assert b'full_validation_metrics=true' in error, error
+                    assert b'validation.rank1' in error and b'validation.map' in error, error
+                assert not output.exists()
+            for metric in ['validation.rank1', 'validation.map']:
+                explicit = write('retrieval.json', dict(recipe, selection_metric=metric,
+                                                        selection_maximize=True))
+                direction = json.loads(run('retrieval-check', 'check', '--recipe', explicit,
+                                           '--explain-selection'))
+                assert direction['metric'] == metric and direction['maximize']
+            search = {'trials': 1,
+                      'space': [{'field': 'learning_rate', 'lower': .0001, 'upper': .0001}],
+                      'objective': 'validation.loss'}
+            search_path = write('search.json', search)
+            output = root / 'rejected-search'
+            error = run('placeholder-search', 'tune', '--recipe', recipe_path,
+                        '--search', search_path, '--output', output, succeeds=False)
+            assert b'ReID search objective' in error and b'training.loss' in error, error
+            assert not output.exists()
+            no_val = write('no-validation.json', dict(
+                recipe, epochs=1, full_validation_metrics=False,
+                selection_metric='validation.loss', extension={'training_manifest': 'train.json'}))
+            search_path = write('search.json', dict(search, objective='training.loss'))
+            result = json.loads(run('training-loss-search', 'tune', '--recipe', no_val,
+                                    '--search', search_path, '--execution', 'in-process',
+                                    '--output', root / 'training-search'))
+            assert result['completed'] == 1 and math.isfinite(result['objective'])
+            trial = Path(result['checkpoint']).parent
+            assert not (trial / 'best.json').exists()
+            training = json.loads((trial / 'training.json').read_text(encoding='utf-8'))
+            assert training['updates'] == 1 and not training['validation']
         run('continuous', 'train', '--recipe', recipe_path, '--output', root / 'continuous')
         run('paused', 'train', '--recipe', recipe_path, '--pause-after', 1, '--output', root / 'paused')
         run('resumed', 'resume', '--recipe', recipe_path, '--checkpoint', root / 'paused/last.checkpoint',
@@ -158,6 +200,10 @@ def main():
         assert resumed['status'] == 1 and resumed['epochs'] == 2
         assert resumed['updates'] == (2 if task == 'reid' else 4)
         assert all(math.isfinite(v) for v in resumed['training'].values())
+        if task == 'reid':
+            best = read('continuous/best.json')
+            assert best['metric'] == 'validation.rank1'
+            assert 0 <= best['value'] <= 1
         assert read('continuous/weights.json') == read('resumed/weights.json'), 'Raw/EMA differs'
         weights = read('resumed/weights.json')['raw']
         state = root / 'resumed' / weights['file']

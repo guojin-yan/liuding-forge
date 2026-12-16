@@ -3,6 +3,7 @@
 // Project alias: JYPPX Training Framework
 // Licensed under the Apache License, Version 2.0.
 #include "ocr.hpp"
+#include "ocr_gradient_check.hpp"
 
 #include <jyppx/liuding/data_image/image_decoder.hpp>
 #include <jyppx/liuding/foundation/error.hpp>
@@ -1343,6 +1344,8 @@ Json train(const fs::path& path, const Json& specification,
     if (!std::isfinite(last_loss))
       throw j::InvalidArgument("Nonfinite OCR training loss");
     loss.backward();
+    detail::check_adam_gradients(optimizer, *model, recipe.recognition ? "rec" : "det",
+                                 step, batch_index);
     if (recipe.paddle_cosine) {
       last_rate = paddle_cosine_rate(recipe.learning_rate, step, warmup, total);
       for (auto& group : optimizer.param_groups())

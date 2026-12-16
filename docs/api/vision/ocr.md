@@ -160,6 +160,8 @@ Windows/W7900 上用 256 张 COCO-Text 派生页进行 FP32 随机初始化训�
 
 检测和识别默认使用固定 `learning_rate`。设定 `"lr_schedule":"paddle_cosine"` 可启用 PaddleOCR v3.7.0 的线性预热与余弦调度。可选 `warmup_epochs` 为不超过 `epochs` 的非负整数，默认 0。使用预热时首步学习率为 0，随后线性增长，预热后的第一步使用基础学习率。余弦周期按完整计划更新数计算，每轮包含最后一个不足批大小的批次。续训按保存的下一次更新编号计算学习率，启用的调度及预热设置参与恢复身份。调度训练报告含 `last_learning_rate`。 [PaddleOCR 固定调度源码](https://github.com/PaddlePaddle/PaddleOCR/blob/b03f46425e8ff4442b268ce449e3eef758146cd4/ppocr/optimizer/learning_rate.py)
 
+`ocr-train` 在 Adam 更新前检查梯度。发现 NaN 或 Inf 时终止本次训练并保留已有检查点，错误报告包含任务、参数名和从零计数的更新步及轮内批次。修正问题后使用上一个有效检查点执行 `--resume`。
+
 配方中的 `manifest` 和 `dictionary` 相对配方文件解析。 [tiny 检测配方](../../../recipes/vision/suite/ppocrv6-tiny-det.json) · [small 检测配方](../../../recipes/vision/suite/ppocrv6-small-det.json) · [tiny 识别配方](../../../recipes/vision/suite/ppocrv6-tiny-rec.json) · [small 识别配方](../../../recipes/vision/suite/ppocrv6-small-rec.json)
 
 ```json

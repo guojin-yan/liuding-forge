@@ -1092,6 +1092,14 @@ if(TARGET jyppx::liuding::models_ocr)
         jyppx::liuding::models_ocr GTest::gtest_main)
     jyppx_apply_instrumentation(jyppx_test_ppocrv6_tiny_rec)
     jyppx_add_torch_runtime_dependency(jyppx_test_ppocrv6_tiny_rec)
+    add_test(NAME PpOcrTinyAdamGradientGuard
+        COMMAND jyppx_test_ppocrv6_tiny_rec --gtest_filter=PpOcrTiny.AdamGradientGuard)
+    add_test(NAME PpOcrTinyAdamGradientGuardGpu
+        COMMAND jyppx_test_ppocrv6_tiny_rec --gtest_filter=PpOcrTiny.AdamGradientGuardGpu)
+    set_tests_properties(PpOcrTinyAdamGradientGuard PROPERTIES LABELS "models_ocr;training;cpu")
+    set_tests_properties(PpOcrTinyAdamGradientGuardGpu PROPERTIES
+        LABELS "models_ocr;training;gpu" RUN_SERIAL TRUE
+        SKIP_REGULAR_EXPRESSION "\\[  SKIPPED \\]")
     if(JYPPX_OCR_DB_OBJECT)
         target_sources(jyppx_test_ppocrv6_tiny_rec PRIVATE vision/test_ocr_db_upsample.cpp)
         add_test(NAME PpOcrMediumDbUpsample
@@ -1261,6 +1269,12 @@ if(TARGET jyppx::liuding::vision_tasks AND TARGET jyppx::liuding::models_yolo
     jyppx_apply_instrumentation(jyppx_test_vision_reference)
     jyppx_add_torch_runtime_dependency(jyppx_test_vision_reference)
     if(TARGET jyppx_vision_cli AND Python3_Interpreter_FOUND)
+        add_test(NAME VisionCliSelectionExplanation
+            COMMAND "${Python3_EXECUTABLE}" -B
+                "${PROJECT_SOURCE_DIR}/tests/integration/vision/test_selection_explanation.py"
+                --cli $<TARGET_FILE:jyppx_vision_cli>)
+        set_tests_properties(VisionCliSelectionExplanation PROPERTIES
+            LABELS "vision_tasks;integration;cpu" TIMEOUT 180)
         set(vision_workflow_options)
         if(TARGET jyppx::liuding::onnx_export AND TARGET jyppx::liuding::onnx_runtime)
             add_executable(jyppx_test_vision_export vision/export_probe.cpp)
