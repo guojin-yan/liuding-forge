@@ -2,16 +2,22 @@
 // Product: 六丁炼算 (Liuding Forge)
 // Project alias: JYPPX Training Framework
 // Licensed under the Apache License, Version 2.0.
+#include <jyppx/liuding/foundation/random.hpp>
+#include <jyppx/liuding/foundation/sha256.hpp>
 #include <jyppx/liuding/vision/tasks/data/preparation.hpp>
+#include <jyppx/liuding/vision/tasks/task.hpp>
 #include <jyppx/liuding/vision/tasks/workflow/recipe.hpp>
 
 #include <torch/cuda.h>
 
 #include <chrono>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <gtest/gtest.h>
 #include <map>
+#include <numeric>
+#include <tuple>
 
 namespace jyppx::liuding::vision::tests {
 namespace {
@@ -234,6 +240,156 @@ TEST(VisionDataPreparationRecipe,
             std::filesystem::current_path()),
         InvalidArgument);
   }
+}
+
+void CheckClassificationMix(Device device) {
+  using I = std::int64_t;
+  torch::set_num_threads(1);
+  const auto categories = std::make_shared<const std::vector<im::VisionCategory>>(
+      std::vector<im::VisionCategory>{{.source_id = 1, .name = "a"},
+                                      {.source_id = 2, .name = "b"},
+                                      {.source_id = 3, .name = "c"}});
+  for (const I count : {1, 4}) {
+    std::vector<im::VisionSample> samples;
+    std::vector<im::ImageBatchKey> keys;
+    std::string lineage;
+    for (I i = 0; i < count; ++i) {
+      im::VisionSample sample;
+      sample.image = torch::full({3, 5, 7}, i, torch::kUInt8);
+      sample.width = 7;
+      sample.height = 5;
+      sample.image_path = std::to_string(i) + ".png";
+      sample.labels = {static_cast<std::size_t>(i % 3)};
+      sample.label_categories = categories;
+      keys.push_back({.id = sample.image_path, .occurrence = 9});
+      lineage += sample.image_path + ":9;";
+      samples.push_back(std::move(sample));
+    }
+    const auto digest = sha256_hex(std::as_bytes(std::span(lineage)));
+    const auto batch = im::collate_images(samples, keys);
+    data::BatchEnvelope envelope;
+    envelope.value = im::image_batch_value(batch);
+    const auto labels = batch.labels.to(device);
+    const std::optional<c10::IValue> target{labels};
+    const auto original_labels = labels.clone();
+    for (bool strided : {false, true}) {
+      // Evaluate the task step with an actual non-contiguous invocation.
+      auto base = torch::arange(count * 3 * 5 * 7, torch::kFloat32)
+                      .view({count, 3, 7, 5})
+                      .transpose(2, 3)
+                      .to(device) /
+                  512;
+      if (!strided) base = base.contiguous();
+      ASSERT_EQ(base.is_contiguous(), !strided);
+      for (const auto& [mixup, cutmix, phase] :
+           {std::tuple{0., 0., training::StepPhase::training},
+            std::tuple{1., 0., training::StepPhase::training},
+            std::tuple{0., 1., training::StepPhase::training},
+            std::tuple{1., 1., training::StepPhase::training},
+            std::tuple{1., 1., training::StepPhase::validation}}) {
+        SCOPED_TRACE(::testing::Message()
+                     << count << ' ' << strided << ' ' << mixup << ' ' << cutmix
+                     << ' ' << static_cast<int>(phase));
+        const t::ClassificationAugmentationOptions options{
+            .mixup_probability = mixup, .cutmix_probability = cutmix};
+        const auto identity = t::classification_augmentation_identity(options);
+        training::StepContext context{.phase = phase, .epoch = 3};
+        const auto images = base.detach().clone().requires_grad_(true);
+        const auto reference = base.detach().clone().requires_grad_(true);
+        auto mixed = reference;
+        auto expected_target = labels;
+        if (phase == training::StepPhase::training && (mixup || cutmix)) {
+          // Reconstruct the original counter-based draw and full-batch gather.
+          const auto random_at = [&](std::uint64_t sequence) {
+            return im::SampleRandom(
+                {.dataset_id = identity,
+                 .sample_id = digest,
+                 .transform_id = "classification-batch-mix/v1",
+                 .seed = 73,
+                 .epoch = context.epoch,
+                 .occurrence = sequence});
+          };
+          I x = 0, y = 0, w = 0, h = 0;
+          double fraction = 0;
+          bool edge = false;
+          for (; context.batch_sequence < 64; ++context.batch_sequence) {
+            const auto random = random_at(context.batch_sequence);
+            fraction = .35 + .3 * random.unit(2);
+            w = static_cast<I>(7 * std::sqrt(1 - fraction));
+            h = static_cast<I>(5 * std::sqrt(1 - fraction));
+            x = random.bounded(7 - w + 1, 3);
+            y = random.bounded(5 - h + 1, 4);
+            edge = x == 0 || y == 0 || x + w == 7 || y + h == 5;
+            if (!cutmix || edge) break;
+          }
+          ASSERT_TRUE(!cutmix || edge);
+          const auto random = random_at(context.batch_sequence);
+          std::vector<I> order(static_cast<std::size_t>(count));
+          std::iota(order.begin(), order.end(), 0);
+          for (I i = count; i > 1; --i)
+            std::swap(order[i - 1], order[random.bounded(i, 10 + i)]);
+          const auto partners = torch::tensor(order, torch::kInt64).to(device);
+          const auto shuffled = reference.index_select(0, partners);
+          if (cutmix) {
+            mixed = reference.clone();
+            mixed.slice(2, y, y + h)
+                .slice(3, x, x + w)
+                .copy_(shuffled.slice(2, y, y + h).slice(3, x, x + w));
+            fraction = 1. - static_cast<double>(w * h) / 35;
+          } else {
+            mixed = reference * fraction + shuffled * (1 - fraction);
+          }
+          const auto one_hot = torch::zeros(
+              {count, 3}, torch::TensorOptions().device(device).dtype(torch::kFloat32))
+                                   .scatter_(1, labels.view({count, 1}), 1.);
+          expected_target = one_hot * fraction +
+                            one_hot.index_select(0, partners) * (1 - fraction);
+        }
+        const auto weights = torch::arange(9, torch::kFloat32)
+                                 .view({3, 3}).to(device).requires_grad_(true);
+        const auto expected_weights = weights.detach().clone().requires_grad_(true);
+        Tensor invocation_images;
+        auto model = nn::adapt_module(
+            std::make_shared<torch::nn::Module>(),
+            nn::ModelInvoker([&](const nn::Invocation& invocation) {
+              invocation_images = invocation.positional.front().toTensor();
+              return invocation_images.mean({2, 3}).matmul(weights);
+            }),
+            {.positional = {ValueSchema::tensor()}}, ValueSchema::tensor());
+        const nn::Invocation invocation{{images}, {}};
+        const auto rng_before = core::get_rng_state(device.is_cuda());
+        const auto output = t::make_augmented_classification_step(3, options, 73)(
+            {model, envelope, invocation, target, context});
+        const auto rng_after = core::get_rng_state(device.is_cuda());
+        ASSERT_EQ(output.sample_count, count);
+        ASSERT_TRUE(output.prediction.has_value());
+        const auto expected_logits = mixed.mean({2, 3}).matmul(expected_weights);
+        const auto expected_loss = t::classification_loss(expected_logits, expected_target);
+        EXPECT_TRUE(torch::equal(invocation_images, mixed));
+        EXPECT_TRUE(torch::equal(output.prediction->value.toTensor(), expected_logits));
+        EXPECT_TRUE(torch::equal(output.loss, expected_loss));
+        output.loss.backward();
+        expected_loss.backward();
+        EXPECT_TRUE(torch::equal(weights.grad(), expected_weights.grad()));
+        EXPECT_TRUE(torch::equal(images.grad(), reference.grad()));
+        EXPECT_TRUE(torch::equal(images, base));
+        EXPECT_TRUE(torch::equal(labels, original_labels));
+        EXPECT_TRUE(torch::equal(rng_before.cpu, rng_after.cpu));
+        ASSERT_EQ(rng_before.cuda.size(), rng_after.cuda.size());
+        for (std::size_t i = 0; i < rng_before.cuda.size(); ++i)
+          EXPECT_TRUE(torch::equal(rng_before.cuda[i], rng_after.cuda[i]));
+      }
+    }
+  }
+}
+
+TEST(VisionClassificationMix, CpuMatchesOriginalBatchAndGradients) {
+  CheckClassificationMix(torch::kCPU);
+}
+
+TEST(VisionClassificationMix, GpuMatchesOriginalBatchAndGradients) {
+  if (!torch::cuda::is_available()) GTEST_SKIP() << "GPU runtime unavailable";
+  CheckClassificationMix(Device(torch::kCUDA, 0));
 }
 }  // namespace
 }  // namespace jyppx::liuding::vision::tests

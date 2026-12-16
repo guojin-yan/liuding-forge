@@ -240,7 +240,7 @@ training::StepFunction make_augmented_classification_step(
             torch::zeros({n, classes}, images.options().dtype(torch::kFloat32))
                 .scatter_(1, targets.to(torch::kInt64).view({n, 1}), 1.);
         double fraction = .35 + .3 * random.unit(2);
-        auto mixed = images.clone();
+        Tensor mixed;
         if (cut) {
           const I h = images.size(2), w = images.size(3),
                   rw = (std::max)(I{1},
@@ -249,6 +249,7 @@ training::StepFunction make_augmented_classification_step(
                                   static_cast<I>(h * std::sqrt(1 - fraction)));
           const I x = static_cast<I>(random.bounded(w - rw + 1, 3)),
                   y = static_cast<I>(random.bounded(h - rh + 1, 4));
+          mixed = images.clone();
           mixed.slice(2, y, y + rh)
               .slice(3, x, x + rw)
               .copy_(images.index_select(0, partners)
