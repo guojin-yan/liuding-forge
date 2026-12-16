@@ -1321,7 +1321,9 @@ Json train(const fs::path& path, const Json& specification,
       }
     }
     optimizer.zero_grad();
+    // The stack owns its storage, and this device copy is blocking.
     const auto batch = torch::stack(images).to(recipe.device);
+    if (!recipe.recognition) images.clear();
     Tensor loss;
     if (recipe.recognizer != Recognizer::tiny) {
       const auto encoded = o::encode_recognition_targets(*small_dictionary, labels);
@@ -1338,7 +1340,9 @@ Json train(const fs::path& path, const Json& specification,
           o::ppocrv6_tiny_rec_loss(rec->forward(batch, encoded), encoded).total;
     } else {
       const auto predictions = std::visit([&](auto& detector) { return detector->forward(batch); }, det);
-      loss = o::ppocrv6_det_loss(predictions, detection_batch(targets, recipe.device)).total;
+      const auto supervision = detection_batch(targets, recipe.device);
+      targets.clear();
+      loss = o::ppocrv6_det_loss(predictions, supervision).total;
     }
     last_loss = loss.item<double>();
     if (!std::isfinite(last_loss))
