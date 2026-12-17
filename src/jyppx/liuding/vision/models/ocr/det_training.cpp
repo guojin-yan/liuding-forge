@@ -295,24 +295,37 @@ void verify_input(const Tensor& image) {
   }
 }
 
-Tensor dice_focal(const Tensor& predicted, const Tensor& target, const Tensor& mask) {
+struct DbSupervision {
+  Tensor inverse_shrink;
+  Tensor alpha;
+  Tensor masked_foreground;
+  Tensor shrink_denominator;
+  Tensor threshold_denominator;
+};
+
+Tensor dice_focal(const Tensor& predicted, const Tensor& target, const Tensor& mask,
+                  const DbSupervision* shared) {
   constexpr auto eps = 1e-6;
   const auto dice = 1 - 2 * (predicted * target * mask).sum() /
-      ((predicted * mask).sum() + (target * mask).sum() + eps);
+      ((predicted * mask).sum() +
+       (shared ? shared->masked_foreground : (target * mask).sum()) + eps);
   const auto probability = predicted.clamp(eps, 1 - eps);
   const auto logits = (probability / (1 - probability)).log();
   const auto prob = logits.sigmoid();
-  const auto pt = target * prob + (1 - target) * (1 - prob);
-  const auto alpha = target * 0.25 + (1 - target) * 0.75;
+  const auto pt = target * prob +
+      (shared ? shared->inverse_shrink : 1 - target) * (1 - prob);
+  const auto alpha = shared ? shared->alpha : target * 0.25 + (1 - target) * 0.75;
   const auto bce = torch::binary_cross_entropy_with_logits(
       logits, target, {}, {}, at::Reduction::None);
   // The pinned Paddle CPU kernel uses asymmetric branches at logit zero.
   // The zero-valued term reproduces its chosen derivative at that point.
   const auto focal_bce = bce - torch::where(logits == 0, logits, 0);
-  return dice + (focal_bce * (1 - pt).pow(2.5) * alpha * mask).sum() / (mask.sum() + eps);
+  return dice + (focal_bce * (1 - pt).pow(2.5) * alpha * mask).sum() /
+      (shared ? shared->shrink_denominator : mask.sum() + eps);
 }
 
-Tensor map_loss(const Tensor& maps, const DetectionTargets& targets) {
+Tensor map_loss(const Tensor& maps, const DetectionTargets& targets,
+                DbSupervision* shared) {
   if (!maps.defined() || maps.dim() != 4 || maps.size(1) != 3 ||
       maps.scalar_type() != torch::kFloat32) {
     throw InvalidArgument("Invalid DB training probability maps");
@@ -325,10 +338,19 @@ Tensor map_loss(const Tensor& maps, const DetectionTargets& targets) {
       throw InvalidArgument("DB supervision must match the prediction extent and device");
     }
   }
+  // Populate only after validating the first head. All heads still validate
+  // their own shape, dtype and device before using these tensors.
+  if (shared && !shared->inverse_shrink.defined()) {
+    shared->inverse_shrink = 1 - targets.shrink;
+    shared->alpha = targets.shrink * 0.25 + shared->inverse_shrink * 0.75;
+    shared->masked_foreground = (targets.shrink * targets.shrink_mask).sum();
+    shared->shrink_denominator = targets.shrink_mask.sum() + 1e-6;
+    shared->threshold_denominator = targets.threshold_mask.sum() + 1e-6;
+  }
   const auto threshold = ((maps.select(1, 1) - targets.threshold).abs() * targets.threshold_mask)
-      .sum() / (targets.threshold_mask.sum() + 1e-6);
-  return 5 * dice_focal(shrink, targets.shrink, targets.shrink_mask) +
-         10 * threshold + dice_focal(maps.select(1, 2), targets.shrink, targets.shrink_mask);
+      .sum() / (shared ? shared->threshold_denominator : targets.threshold_mask.sum() + 1e-6);
+  return 5 * dice_focal(shrink, targets.shrink, targets.shrink_mask, shared) +
+         10 * threshold + dice_focal(maps.select(1, 2), targets.shrink, targets.shrink_mask, shared);
 }
 
 using StageWidths = std::array<std::int64_t, 4>;
@@ -597,9 +619,18 @@ Tensor PpOcrV6MediumDetTrainingImpl::detect(const Tensor& images) {
 
 DetectionLoss ppocrv6_det_loss(const DetectionTrainingOutput& output,
                                      const DetectionTargets& targets) {
-  const auto main = map_loss(output.maps, targets);
+  const auto reusable = [](const Tensor& tensor) {
+    return tensor.defined() && tensor.layout() == torch::kStrided &&
+           tensor.is_contiguous() && !tensor.requires_grad();
+  };
+  DbSupervision supervision;
+  auto* shared = reusable(targets.shrink) && reusable(targets.shrink_mask) &&
+                         reusable(targets.threshold) && reusable(targets.threshold_mask)
+                     ? &supervision : nullptr;
+  const auto main = map_loss(output.maps, targets, shared);
   std::array<Tensor, 3> terms;
-  for (std::size_t i = 0; i < terms.size(); ++i) terms[i] = map_loss(output.auxiliary[i], targets);
+  for (std::size_t i = 0; i < terms.size(); ++i)
+    terms[i] = map_loss(output.auxiliary[i], targets, shared);
   return {main + 0.2 * terms[0] + 0.3 * terms[1] + 0.4 * terms[2], main, terms};
 }
 
