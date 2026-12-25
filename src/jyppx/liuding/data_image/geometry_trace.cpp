@@ -194,7 +194,10 @@ std::optional<ImageBox> GeometryTrace::forward_box(ImageBox box) const {
   if (!source_region_) return std::nullopt;
   const auto clipped = Intersect(box, *source_region_);
   if (!clipped) return std::nullopt;
-  return MapBox(*clipped, scale_x_, scale_y_, offset_x_, offset_y_);
+  const auto mapped = MapBox(*clipped, scale_x_, scale_y_, offset_x_, offset_y_);
+  return Intersect(mapped,
+                   {0, 0, static_cast<double>(output_.width),
+                    static_cast<double>(output_.height)});
 }
 
 std::optional<ImageBox> GeometryTrace::inverse_box(ImageBox box) const {

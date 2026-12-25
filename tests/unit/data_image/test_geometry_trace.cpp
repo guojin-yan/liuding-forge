@@ -52,6 +52,19 @@ TEST(GeometryTraceTest, LetterboxHasExactInverseOnlyForRealContent) {
   ExpectBox(trace.inverse_box({0, 0, 320, 320}), {0, 0, 640, 480});
 }
 
+TEST(GeometryTraceTest, ForwardBoxClipsFloatingPointOvershootAtCanvasEdge) {
+  // This resize/crop sequence is produced by YOLO scale/translate following
+  // Mosaic. The mapped right and bottom edges can exceed 320 by a few ulps.
+  const auto trace =
+      GeometryTrace({320, 320}).resized({406, 406}).cropped(60, 60, {320, 320});
+  const auto box = trace.forward_box({0, 0, 320, 320});
+  ASSERT_TRUE(box);
+  EXPECT_DOUBLE_EQ(box->x_min, 0);
+  EXPECT_DOUBLE_EQ(box->y_min, 0);
+  EXPECT_DOUBLE_EQ(box->x_max, 320);
+  EXPECT_DOUBLE_EQ(box->y_max, 320);
+}
+
 TEST(GeometryTraceTest, CropAndFlipsNeverReconstructDiscardedSourceContent) {
   const auto trace = GeometryTrace({100, 80})
                          .cropped(20, 10, {50, 40})
