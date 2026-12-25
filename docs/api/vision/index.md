@@ -63,7 +63,7 @@ YOLO26 无 NMS 后处理仍遵循显式的 `multi_label` 选项：默认 `false`
 
 RT-DETR 检测配方可显式添加 `rtdetr_data: {}`，选择 uint8 RGB 的逐操作色彩扰动、随机扩展零边框、IoU 裁剪、框中心筛选、最小边长 1 的训练框清理、水平翻转及固定画布拉伸；验证仅使用拉伸。该配置只接受轴对齐检测框，拒绝与其他增强、矩形或 worker 多尺度混用。对象内可配置 `photometric_probability`、`zoom_out_probability`、`iou_crop_probability`、`horizontal_flip_probability`，默认分别为 0.5、0.5、0.8、0.5；`crop_trials` 默认 40，`max_crop_rounds` 默认 128，达到拒绝采样额度会报错，不静默改变增强。另可设置 `rtdetr_training_sizes: [480,512,544,576,608,640,640,640,672,704,736,768,800]`，在模型调用前对训练张量做最近邻方形缩放并保持目标框的归一化坐标；重复尺寸保留其采样权重，验证不缩放。随机流根据 seed、epoch、样本或批次身份确定，可恢复且不依赖 worker 执行次序；其随机数序列不等同于 Python/NumPy。上述数据与尺寸策略均进入恢复身份；固定参考检查不等于完整 COCO 训练精度资格。
 
-[套件配方目录](../../../recipes/vision/suite/)包含各家族、五种任务和调参的起点。它们是参数模板，需修改类别数、数据路径、设备和预算，不是已取得 COCO/ImageNet 精度的训练方案。旧的 [YOLOv8 检测示例](../../../examples/vision/README.md)使用单独的示例格式，继续用于小数据演示；原任务使用 `schema_version: 1`，新增任务使用 schema2；[扩展配方](../../../recipes/vision/extensions/)集中存放新增模型起点。
+[套件配方目录](../../../recipes/vision/suite/)为 YOLOv5 的 n、s、m、l、x 提供 P5/P6 检测起点，并为 YOLOv8、YOLO11、YOLO12、YOLO26 的五种容量提供分类、检测、OBB、姿态和实例分割起点。原有不带容量后缀的 YOLO 配方继续表示 n 型。它们是参数模板，需修改类别数、数据路径、设备和预算，不是已取得 COCO/ImageNet 精度的训练方案。旧的 [YOLOv8 检测示例](../../../examples/vision/README.md)使用单独的示例格式，继续用于小数据演示；原任务使用 `schema_version: 1`，新增任务使用 schema2；[扩展配方](../../../recipes/vision/extensions/)集中存放新增模型起点。
 
 ```powershell
 liuding-forge-vision catalog --output catalog.json
