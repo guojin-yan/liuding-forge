@@ -695,10 +695,26 @@ std::string convert_vision_weights(const WeightConversionOptions& o,
                      {static_cast<const std::byte*>(data.get()), size})
                   .parse();
   if (o.root != "root") {
-    auto found = root->fields.find(o.root);
-    if (found == root->fields.end() || found->second->kind == Value::none)
-      throw CompatibilityError("Selected checkpoint root is absent: " + o.root);
-    root = found->second;
+    V selected = root;
+    std::size_t start = 0;
+    while (start <= o.root.size()) {
+      const auto end = o.root.find('.', start);
+      const auto part = o.root.substr(
+          start, end == std::string::npos ? std::string::npos : end - start);
+      if (part.empty() ||
+          (selected->kind != Value::dictionary &&
+           selected->kind != Value::object))
+        throw CompatibilityError("Selected checkpoint root is absent: " +
+                                 o.root);
+      auto found = selected->fields.find(part);
+      if (found == selected->fields.end() || found->second->kind == Value::none)
+        throw CompatibilityError("Selected checkpoint root is absent: " +
+                                 o.root);
+      selected = found->second;
+      if (end == std::string::npos) break;
+      start = end + 1;
+    }
+    root = selected;
   }
   std::map<std::string, Tensor> tensors;
   std::set<const Value*> active;
