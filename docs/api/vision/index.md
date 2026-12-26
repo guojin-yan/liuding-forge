@@ -16,6 +16,8 @@
 
 旧版短 SPPF 配置的首个投影保留 SiLU 激活，与冻结上游解析器一致；带扩展参数的 YOLO26 SPPF 首个投影不激活。修复前旧版配置曾遗漏该激活，相关原生图现使用 `native-yolo-graph/v2/<配置SHA>`，其余图保持 v1；套件按架构 revision 绑定恢复与交付身份，旧 v1 训练检查点不能直接作为修复后图的精确续训检查点。
 
+YOLO12 序列化 `.pt` 检查点可能在 A2C2f 的 7×7 depthwise positional encoding 卷积中携带 bias，而默认构造图没有这些参数。仅当 `map-weights` 报告这些 `attn.pe.conv.bias` 源键时，schema2 配方可设置 `model.yolo12_area_attention_positional_bias: true` 加入对应状态并使用 `native-yolo-graph/v6/<配置SHA>`。该项绑定模型、配方及恢复身份；其他 family 和没有 A2C2f area-attention 的图拒绝开启。默认 false 保留既有图与身份，切换后须以权重初始化开始新训练。
+
 代码按 `vision/models`、`vision/ops`、`vision/tasks/data`、`vision/tasks/training`、`vision/tasks/workflow` 集中组织。默认关闭的组件包括 `jyppx::liuding::vision_ops`、`models_yolo`、`models_rcnn`、`models_vision`、`vision_tasks` 和 `models_ocr`。RCNN 还依赖既有 `models`。统一工具使用独立开关 `JYPPX_LIUDING_BUILD_VISION_CLI`。
 
 独立 OCR 组件提供 [PP-OCRv6 tiny 检测、识别与整图 OCR](ocr.md)，文档包含原生训练、续训、评估和整图命令。

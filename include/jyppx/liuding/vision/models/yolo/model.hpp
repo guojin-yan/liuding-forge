@@ -60,6 +60,10 @@ struct ModelOptions {
   ///< Opt-in YOLO26 pose training graph. Eligible ROCm FP32 [17,2] calls
   ///< require an exclusive non-default current stream; other inputs retain
   ///< the original flow. No parameter/state topology change.
+  bool yolo12_area_attention_positional_bias = false;
+  ///< Explicit serialized-checkpoint profile for YOLO12 A2C2f depthwise PE
+  ///< convolutions with a trainable bias. Default keeps the current upstream
+  ///< graph without those eight bias parameters and its existing identity.
 };
 
 /** @brief Architecture facts, distinct from pretrained/task qualification. */

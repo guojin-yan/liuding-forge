@@ -239,6 +239,47 @@ TEST(VisionModelGraph, SpatialAttentionRevisionPreservesUnaffectedFamilies) {
   }
 }
 
+TEST(VisionModelGraph, Yolo12SerializedAreaPositionBiasHasExplicitTopology) {
+  namespace y = models::yolo;
+  y::ModelOptions original;
+  original.family = y::Family::yolo12;
+  const auto original_model = y::create_model(original);
+  std::size_t original_biases = 0;
+  for (const auto& item : original_model.state().module().named_parameters())
+    if (item.key().find("attn.pe.conv.bias") != std::string::npos)
+      ++original_biases;
+  EXPECT_EQ(original_biases, 0U);
+  EXPECT_TRUE(y::describe_model(original).revision.starts_with(
+      "native-yolo-graph/v1/"));
+
+  auto checkpoint_profile = original;
+  checkpoint_profile.yolo12_area_attention_positional_bias = true;
+  EXPECT_TRUE(y::describe_model(checkpoint_profile).revision.starts_with(
+      "native-yolo-graph/v6/"));
+  const auto checkpoint_model = y::create_model(checkpoint_profile);
+  std::size_t total_biases = 0, layer_six_biases = 0, layer_eight_biases = 0;
+  for (const auto& item : checkpoint_model.state().module().named_parameters()) {
+    const auto& name = item.key();
+    if (name.find("attn.pe.conv.bias") == std::string::npos) continue;
+    ++total_biases;
+    if (name.find("model.6.") != std::string::npos) {
+      ++layer_six_biases;
+      EXPECT_EQ(item.value().numel(), 64);
+    }
+    if (name.find("model.8.") != std::string::npos) {
+      ++layer_eight_biases;
+      EXPECT_EQ(item.value().numel(), 128);
+    }
+  }
+  EXPECT_EQ(total_biases, 8U);
+  EXPECT_EQ(layer_six_biases, 4U);
+  EXPECT_EQ(layer_eight_biases, 4U);
+
+  auto invalid = checkpoint_profile;
+  invalid.family = y::Family::yolo11;
+  EXPECT_THROW(y::describe_model(invalid), InvalidArgument);
+}
+
 void check_query_attention_reference(const Device& device,
                                      c10::ScalarType dtype) {
   namespace d = models::yolo::detail;
@@ -372,7 +413,8 @@ c10::IValue on_device(const c10::IValue& value, const Device& device) {
 }
 
 void train(const t::CapabilityRecord& entry, const Device& device,
-           c10::ScalarType dtype, bool scale_queries = false) {
+           c10::ScalarType dtype, bool scale_queries = false,
+           bool yolo12_area_position_bias = false) {
   // The classic 4096-wide VGG region head needs a separate memory admission.
   if (entry.architecture == "fast_rcnn_vgg16" &&
       std::getenv("JYPPX_LIUDING_VISION_VGG_RESOURCE_GATE") == nullptr)
@@ -387,6 +429,8 @@ void train(const t::CapabilityRecord& entry, const Device& device,
   recipe.model.variant = entry.variant;
   recipe.model.num_classes = 3;
   recipe.model.scale_yolo_attention_queries = scale_queries;
+  recipe.model.yolo12_area_attention_positional_bias =
+      yolo12_area_position_bias;
   recipe.device = device;
   recipe.training.source = "__execution_fixture__";
   recipe.classification_root = "__execution_fixture__";
@@ -561,6 +605,27 @@ TEST(VisionModelGraph, QueryScalingTasksCpuLossBackwardAndActualUpdate) {
   spec.architecture = "yolo11n";
   ASSERT_NO_FATAL_FAILURE(train(t::describe_binding(spec), Device(torch::kCPU),
                                 torch::kFloat32, true));
+}
+
+TEST(VisionModelGraph,
+     Yolo12SerializedAreaPositionBiasCpuLossBackwardAndActualUpdate) {
+  t::ModelSpec spec;
+  spec.architecture = "yolo12n";
+  spec.yolo12_area_attention_positional_bias = true;
+  ASSERT_NO_FATAL_FAILURE(
+      train(t::describe_binding(spec), Device(torch::kCPU), torch::kFloat32,
+            false, true));
+}
+
+TEST(VisionModelGraph,
+     Yolo12SerializedAreaPositionBiasCudaLossBackwardAndActualUpdate) {
+  if (!torch::cuda::is_available()) GTEST_SKIP() << "CUDA device unavailable";
+  t::ModelSpec spec;
+  spec.architecture = "yolo12n";
+  spec.yolo12_area_attention_positional_bias = true;
+  ASSERT_NO_FATAL_FAILURE(
+      train(t::describe_binding(spec), Device(torch::kCUDA, 0), torch::kFloat32,
+            false, true));
 }
 
 TEST(VisionModelGraph, QueryScalingTasksCudaAmpLossBackwardAndActualUpdate) {

@@ -441,7 +441,8 @@ RecipeSpec parse_recipe(std::string_view text,
   Keys(m,
        {"architecture", "task", "variant", "num_classes", "keypoints",
         "keypoint_dimensions", "mask_channels", "rtdetr_max_encoder_elements",
-        "scale_yolo_attention_queries", "capture_pose_flow"});
+        "scale_yolo_attention_queries", "capture_pose_flow",
+        "yolo12_area_attention_positional_bias"});
   r.model.architecture = m.at("architecture").get<std::string>();
   r.model.task = parse_task(m.value("task", std::string("detect")));
   r.model.variant = m.value("variant", r.model.variant);
@@ -460,6 +461,12 @@ RecipeSpec parse_recipe(std::string_view text,
       throw InvalidArgument("YOLO query scaling must be boolean");
     r.model.scale_yolo_attention_queries =
         m["scale_yolo_attention_queries"].get<bool>();
+  }
+  if (m.contains("yolo12_area_attention_positional_bias")) {
+    if (!m["yolo12_area_attention_positional_bias"].is_boolean())
+      throw InvalidArgument("YOLO12 positional bias profile must be boolean");
+    r.model.yolo12_area_attention_positional_bias =
+        m["yolo12_area_attention_positional_bias"].get<bool>();
   }
   if (j.contains("yolo26_loss")) {
     const auto& loss = j["yolo26_loss"];
@@ -1005,6 +1012,10 @@ void check_recipe(const RecipeSpec& r) {
                                 !r.model.architecture.starts_with("yolo26"))))
     throw InvalidArgument(
         "YOLO spatial query scaling requires a YOLO11/YOLO26 schema2 recipe");
+  if (r.model.yolo12_area_attention_positional_bias &&
+      (r.schema_version < 2 || !r.model.architecture.starts_with("yolo12")))
+    throw InvalidArgument(
+        "YOLO12 area positional bias requires a YOLO12 schema2 recipe");
   if (r.model.rtdetr_max_encoder_elements < 1 ||
       r.model.rtdetr_max_encoder_elements > (1LL << 30) ||
       (r.model.rtdetr_max_encoder_elements != 16777216 &&
@@ -1563,6 +1574,8 @@ std::string recipe_json(const RecipeSpec& r) {
   if (r.model.scale_yolo_attention_queries)
     j["model"]["scale_yolo_attention_queries"] = true;
   if (r.model.capture_pose_flow) j["model"]["capture_pose_flow"] = true;
+  if (r.model.yolo12_area_attention_positional_bias)
+    j["model"]["yolo12_area_attention_positional_bias"] = true;
   if (r.segmentation_loss == SegmentationLossProfile::positive_area_bce_dice)
     j["segmentation_loss"] = "positive-area-bce-dice";
   if (r.segmentation_targets == SegmentationTargetProjection::opencv_overlap)

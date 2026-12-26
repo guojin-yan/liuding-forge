@@ -1740,6 +1740,46 @@ TEST_F(VisionContracts, YoloQueryScalingBindsGraphAndResumeIdentity) {
   }
 }
 
+TEST_F(VisionContracts, Yolo12AreaPositionalBiasBindsGraphAndResumeIdentity) {
+  t::RecipeSpec recipe;
+  recipe.schema_version = 2;
+  recipe.model.architecture = "yolo12n";
+  recipe.training.source = std::filesystem::absolute("train.json");
+  const auto original = t::recipe_json(recipe);
+  const auto identity = t::recipe_identity(recipe);
+  EXPECT_EQ(original.find("yolo12_area_attention_positional_bias"),
+            std::string::npos);
+
+  recipe.model.yolo12_area_attention_positional_bias = true;
+  EXPECT_NE(t::recipe_identity(recipe), identity);
+  const auto restored =
+      t::parse_recipe(t::recipe_json(recipe), std::filesystem::current_path());
+  EXPECT_TRUE(restored.model.yolo12_area_attention_positional_bias);
+  EXPECT_EQ(t::recipe_identity(restored), t::recipe_identity(recipe));
+  const auto binding = t::bind_task(restored);
+  EXPECT_TRUE(binding.capability.revision.starts_with(
+      "native-yolo-graph/v6/"));
+
+  recipe.schema_version = 1;
+  EXPECT_THROW(t::check_recipe(recipe), InvalidArgument);
+  recipe.schema_version = 2;
+  recipe.model.architecture = "yolo11n";
+  EXPECT_THROW(t::check_recipe(recipe), InvalidArgument);
+  EXPECT_THROW(t::describe_binding(recipe.model), InvalidArgument);
+  recipe.model.architecture = "yolo12n";
+  recipe.model.yolo12_area_attention_positional_bias = false;
+  EXPECT_EQ(t::recipe_json(recipe), original);
+  EXPECT_EQ(t::recipe_identity(recipe), identity);
+  for (const auto* value : {"null", "1", "\"true\""}) {
+    const auto json =
+        std::string(R"({"schema_version":2,"model":{"architecture":"yolo12n","yolo12_area_attention_positional_bias":)") +
+        value + R"(},"dataset":{"format":"coco","source":"a.json"}})";
+    EXPECT_THROW(t::parse_recipe(json, std::filesystem::current_path()),
+                 InvalidArgument)
+        << value;
+  }
+}
+
 TEST_F(VisionContracts, AnnotationBudgetsRoundTripAndBindResumeIdentity) {
   t::RecipeSpec recipe;
   recipe.training.source = std::filesystem::absolute("annotations.json");

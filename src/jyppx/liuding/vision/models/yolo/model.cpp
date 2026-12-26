@@ -99,8 +99,20 @@ const GraphSpec& Resolve(const ModelOptions& o) {
     throw InvalidArgument("Invalid YOLO classes/channels/head/dropout options");
   const auto key = "yolo" + FamilyName(o.family) + TaskSuffix(o.task) +
                    VariantSuffix(o.variant);
-  for (const auto& graph : Graphs())
-    if (graph.key == key) return graph;
+  for (const auto& graph : Graphs()) {
+    if (graph.key != key) continue;
+    if (o.yolo12_area_attention_positional_bias) {
+      const bool area_attention = std::any_of(
+          graph.layers.begin(), graph.layers.end(), [](const LayerSpec& layer) {
+            return layer.kind == "A2C2f" && layer.args.size() > 1 &&
+                   layer.args[1] != 0;
+          });
+      if (o.family != Family::yolo12 || !area_attention)
+        throw InvalidArgument(
+            "YOLO12 area positional bias requires an A2C2f YOLO12 graph");
+    }
+    return graph;
+  }
   throw InvalidArgument(
       "YOLO task/variant is absent from the frozen catalog: " + key);
 }
@@ -402,12 +414,15 @@ ModelDefinition describe_model(const ModelOptions& o) {
       });
   if (o.scale_attention_queries && !spatial_attention)
     throw InvalidArgument("Query scaling requires spatial attention");
-  d.revision = std::string(spatial_attention && o.scale_attention_queries
-                               ? "native-yolo-graph/v5/"
-                           : spatial_attention ? "native-yolo-graph/v4/"
-                           : legacy_sppf       ? "native-yolo-graph/v2/"
-                                               : "native-yolo-graph/v1/") +
-               graph.sha;
+  d.revision =
+      o.yolo12_area_attention_positional_bias
+          ? "native-yolo-graph/v6/" + graph.sha
+          : std::string(spatial_attention && o.scale_attention_queries
+                            ? "native-yolo-graph/v5/"
+                        : spatial_attention ? "native-yolo-graph/v4/"
+                        : legacy_sppf       ? "native-yolo-graph/v2/"
+                                            : "native-yolo-graph/v1/") +
+                graph.sha;
   d.reg_max = o.reg_max ? o.reg_max : o.family == Family::yolo26 ? 1 : 16;
   d.end_to_end = o.family == Family::yolo26 && o.task != Task::classify;
   if (o.task == Task::classify)
@@ -522,7 +537,8 @@ struct ModelImpl::Impl {
         else if (l.kind == "A2C2f")
           unit = std::make_shared<AreaCsp>(in, out, n, a(1, 1) != 0,
                                            static_cast<I>(a(2, 1)),
-                                           CapacityIndex(o.capacity) >= 3);
+                                           CapacityIndex(o.capacity) >= 3,
+                                           o.yolo12_area_attention_positional_bias);
         else
           throw InvalidArgument("Unimplemented native graph operator: " +
                                 l.kind);

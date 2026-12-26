@@ -42,6 +42,8 @@ y::ModelOptions Options(const ModelSpec& s) {
   o.mask_channels = s.mask_channels;
   o.scale_attention_queries = s.scale_yolo_attention_queries;
   o.capture_pose_flow = s.capture_pose_flow;
+  o.yolo12_area_attention_positional_bias =
+      s.yolo12_area_attention_positional_bias;
   return o;
 }
 std::string Name(const y::ModelOptions& o) {
@@ -67,7 +69,8 @@ y::OriginalV5Options V5Options(const ModelSpec& s) {
 namespace detail {
 void describe_yolo_options(const ModelSpec& spec,
                            CapabilityRecord& capability) {
-  if (spec.scale_yolo_attention_queries)
+  if (spec.scale_yolo_attention_queries ||
+      spec.yolo12_area_attention_positional_bias)
     capability.revision = y::describe_model(Options(spec)).revision;
 }
 void catalog_yolo(std::vector<CapabilityRecord>& entries) {

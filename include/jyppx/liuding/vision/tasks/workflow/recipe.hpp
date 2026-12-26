@@ -37,6 +37,10 @@ struct ModelSpec {
   bool capture_pose_flow = false;
   ///< Schema2 YOLO26 pose only. Opt-in fixed-shape training graph; default
   ///< false preserves the existing canonical recipe and resume identity.
+  bool yolo12_area_attention_positional_bias = false;
+  ///< Schema2 YOLO12 only. Loads serialized checkpoints whose A2C2f
+  ///< depthwise positional convolution carries a trainable bias; this changes
+  ///< model state topology and therefore the architecture revision.
 };
 /** @brief Axis-aligned candidate expansion policy, independent of loss gains.
  */

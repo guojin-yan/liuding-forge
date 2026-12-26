@@ -34,7 +34,7 @@ struct Conv final : Unit {
   bool activation;
   bool fused = false;
   Conv(I input, I output, I kernel = 1, I stride = 1, I groups = 1,
-       bool active = true, I padding = -1)
+       bool active = true, I padding = -1, bool with_bias = false)
       : activation(active) {
     conv = register_module(
         "conv",
@@ -42,7 +42,7 @@ struct Conv final : Unit {
                               .stride(stride)
                               .groups(groups)
                               .padding(padding < 0 ? kernel / 2 : padding)
-                              .bias(false)));
+                              .bias(with_bias)));
     bn = register_module(
         "bn",
         torch::nn::BatchNorm2d(
@@ -83,8 +83,9 @@ struct Conv final : Unit {
   }
 };
 inline U C(I in, I out, I kernel = 1, I stride = 1, I groups = 1,
-           bool act = true, I padding = -1) {
-  return std::make_shared<Conv>(in, out, kernel, stride, groups, act, padding);
+           bool act = true, I padding = -1, bool with_bias = false) {
+  return std::make_shared<Conv>(in, out, kernel, stride, groups, act, padding,
+                                with_bias);
 }
 
 struct Chain final : Unit {
@@ -155,7 +156,7 @@ struct Attention final : Unit {
   bool area_attention;
   bool scale_queries;
   Attention(I dim, I num_heads, bool area = false, I area_count = 1,
-            bool query_scaling = false)
+            bool query_scaling = false, bool positional_bias = false)
       : channels(dim),
         heads(num_heads),
         key_width(dim / num_heads / (area ? 1 : 2)),
@@ -168,8 +169,8 @@ struct Attention final : Unit {
     qkv = register_module(
         "qkv", C(dim, heads * (2 * key_width + value_width), 1, 1, 1, false));
     projection = register_module("proj", C(dim, dim, 1, 1, 1, false));
-    positional =
-        register_module("pe", C(dim, dim, area ? 7 : 3, 1, dim, false));
+    positional = register_module(
+        "pe", C(dim, dim, area ? 7 : 3, 1, dim, false, -1, positional_bias));
   }
   Tensor run(const Tensor& x) override {
     const I batch = x.size(0), h = x.size(2), w = x.size(3), n = h * w;
@@ -225,11 +226,11 @@ struct Attention final : Unit {
 struct AttentionBlock final : Unit {
   U attention, ffn;
   AttentionBlock(I dim, bool area = false, I count = 1, double ratio = 2.,
-                 bool scale_queries = false) {
+                 bool scale_queries = false, bool positional_bias = false) {
     attention = register_module(
         "attn", std::make_shared<Attention>(
                     dim, (std::max)(I{1}, dim / (area ? 32 : 64)), area, count,
-                    scale_queries));
+                    scale_queries, positional_bias));
     ffn = register_module(
         area ? "mlp" : "ffn",
         std::make_shared<Chain>(std::vector<U>{
@@ -344,7 +345,8 @@ struct AreaCsp final : Unit {
   U a, b;
   torch::nn::ModuleList blocks{nullptr};
   Tensor gamma;
-  AreaCsp(I in, I out, I repeats, bool area, I count, bool residual) {
+  AreaCsp(I in, I out, I repeats, bool area, I count, bool residual,
+          bool positional_bias = false) {
     const auto hidden = out / 2;
     if (area && hidden % 32)
       throw InvalidArgument(
@@ -357,9 +359,11 @@ struct AreaCsp final : Unit {
           area
               ? U(std::make_shared<Chain>(std::vector<U>{
                     std::make_shared<AttentionBlock>(hidden, true, count,
-                                                     residual ? 1.2 : 2.),
+                                                     residual ? 1.2 : 2., false,
+                                                     positional_bias),
                     std::make_shared<AttentionBlock>(hidden, true, count,
-                                                     residual ? 1.2 : 2.)}))
+                                                     residual ? 1.2 : 2., false,
+                                                     positional_bias)}))
               : U(std::make_shared<C3>(hidden, hidden, 2, true, .5, false, 3)));
     }
     if (area && residual && in == out)

@@ -56,9 +56,10 @@ CapabilityRecord describe_binding(const ModelSpec& spec) {
         spec.architecture);
 
   auto capability = *it;
-  if (spec.scale_yolo_attention_queries) {
+  if (spec.scale_yolo_attention_queries ||
+      spec.yolo12_area_attention_positional_bias) {
     if (capability.component != "models_yolo")
-      throw InvalidArgument("Query scaling requires a spatial YOLO graph");
+      throw InvalidArgument("Specialized YOLO graph profile requires models_yolo");
     detail::describe_yolo_options(spec, capability);
   }
   return capability;
