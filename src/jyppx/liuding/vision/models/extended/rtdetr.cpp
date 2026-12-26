@@ -212,7 +212,7 @@ struct Encoder : torch::nn::Module {
 };
 struct Rep : torch::nn::Module {
   std::shared_ptr<Conv> a, b;
-  Rep(I width = 256) {
+  Rep(I width = 256, bool official = false) {
     a = register_module("conv3", std::make_shared<Conv>(width, width, 3));
     b = register_module("conv1", std::make_shared<Conv>(width, width, 1));
   }
@@ -223,15 +223,14 @@ struct Rep : torch::nn::Module {
 struct Csp : torch::nn::Module {
   std::shared_ptr<Conv> a, b, c;
   torch::nn::Sequential blocks{nullptr};
-  Csp(I count, I hidden = 256) {
+  Csp(I count, I hidden = 256, bool official = false) {
     a = register_module("conv1", std::make_shared<Conv>(512, hidden, 1, 1, 2));
     b = register_module("conv2", std::make_shared<Conv>(512, hidden, 1, 1, 2));
     if (hidden != 256)
-      c = register_module("conv3",
-                          std::make_shared<Conv>(hidden, 256, 1, 1, 2));
+      c = register_module("conv3", std::make_shared<Conv>(hidden, 256, 1, 1, 2));
     blocks = register_module("blocks", torch::nn::Sequential());
     for (I i = 0; i < count; ++i)
-      blocks->push_back(std::make_shared<Rep>(hidden));
+      blocks->push_back(std::make_shared<Rep>(hidden, official));
   }
   Tensor forward(const Tensor& x) {
     auto y = blocks->forward(a->forward(x)) + b->forward(x);
@@ -271,12 +270,14 @@ struct Hybrid : torch::nn::Module {
                                std::make_shared<Csp>(official ? 3
                                                      : large  ? 3
                                                               : 1,
-                                                     official ? 128 : 256));
+                                                     official ? 128 : 256,
+                                                     official));
       pan[l] = register_module("pan" + std::to_string(l),
                                std::make_shared<Csp>(official ? 3
                                                      : large  ? 3
                                                               : 1,
-                                                     official ? 128 : 256));
+                                                     official ? 128 : 256,
+                                                     official));
     }
   }
   std::vector<Tensor> forward(const std::vector<Tensor>& x) {
@@ -479,7 +480,8 @@ struct RtDetrImpl::Impl : torch::nn::Module {
          !(targets.slice(1, 4, 6) > targets.slice(1, 2, 4)).all().item<bool>()))
       throw InvalidArgument("RT-DETR target IDs or boxes invalid");
     I b = images.size(0);
-    auto features = hybrid->forward(backbone->forward(images));
+    auto backbone_features = backbone->forward(images);
+    auto features = hybrid->forward(backbone_features);
     std::vector<Tensor> flatten, anchors;
     std::vector<std::array<I, 2>> shapes;
     I tokens = 0;
