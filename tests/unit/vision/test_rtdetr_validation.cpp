@@ -137,7 +137,7 @@ TEST(RtDetrValidation, OneForwardPerBatchKeepsTailAndSourceCrowdAcrossEpochs) {
     EXPECT_EQ(report["images"], 3);
     EXPECT_DOUBLE_EQ(report["map"].get<double>(), 1);
     EXPECT_DOUBLE_EQ(report["ap50"].get<double>(), 1);
-    EXPECT_EQ(report["metric_max_detections_per_image_class"], 100);
+    EXPECT_EQ(report["metric_max_detections_per_image_class"], 300);
     EXPECT_EQ(report["coco_metrics"].size(), 12U);
     EXPECT_DOUBLE_EQ(report["coco_metrics"]["AP75"].get<double>(), 1);
     EXPECT_DOUBLE_EQ(report["coco_metrics"]["AR1"].get<double>(), 0);
@@ -147,7 +147,7 @@ TEST(RtDetrValidation, OneForwardPerBatchKeepsTailAndSourceCrowdAcrossEpochs) {
     EXPECT_EQ(calls, 2 * (epoch + 1));
   }
 }
-TEST(RtDetrValidation, MetricAppliesCocoMaxDet100AndRejectsIncompleteSplit) {
+TEST(RtDetrValidation, MetricUsesRecipeMaxDetAndRejectsIncompleteSplit) {
   torch::set_num_threads(1);
   const auto recipe = Recipe();
   const auto source = Sources();
@@ -163,7 +163,8 @@ TEST(RtDetrValidation, MetricAppliesCocoMaxDet100AndRejectsIncompleteSplit) {
   const auto input = training::StepInput{*binding.model, envelope, invocation,
                                          target, context};
   validation.step(binding, input);
-  EXPECT_DOUBLE_EQ(J::parse(validation.finish({}))["map"].get<double>(), 0);
+  EXPECT_NEAR(J::parse(validation.finish({}))["map"].get<double>(),
+              1. / 101., 1e-12);
   t::detail::RtDetrValidation partial(source, "original-split", recipe);
   EXPECT_THROW(partial.finish({}), InvalidArgument);
   context.phase = training::StepPhase::training;

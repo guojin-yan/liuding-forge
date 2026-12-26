@@ -36,10 +36,17 @@ CocoBoxValidation::CocoBoxValidation(
 void CocoBoxValidation::reset() {
   metrics_.clear();
   // COCO summarizes all-area recall at maxDet1/10/100 and AP/recall for
-  // small/medium/large at maxDet100. Boundaries are inclusive, as in COCOeval.
+  // small/medium/large at the recipe's final detection limit. Boundaries are
+  // inclusive, as in COCOeval.
   for (std::size_t i = 0; i < 6; ++i) {
     auto options = options_;
-    options.max_detections_per_image_class = i == 0 ? 1 : i == 1 ? 10 : 100;
+    // COCO maxDets is a per-image limit.  The detection metric stores a
+    // per-class limit, so retain the exact AR1/AR10 contracts and use the
+    // recipe's final per-image TopK for AP/AR100 and area slices.  RT-DETR's
+    // official profile uses TopK300; leaving the AP metric at 100 here drops
+    // valid multi-label rows before matching and changes the official score.
+    options.max_detections_per_image_class =
+        i == 0 ? 1 : i == 1 ? 10 : results_.max_detections;
     if (i == 3) options.max_area = 32 * 32;
     if (i == 4) {
       options.min_area = 32 * 32;
@@ -110,7 +117,8 @@ std::string CocoBoxValidation::finish(std::stop_token stop) {
                         {"execution", execution_},
                         {"dataset_identity", options_.dataset_id},
                         {"images", images_},
-                        {"metric_max_detections_per_image_class", 100},
+                        {"metric_max_detections_per_image_class",
+                         results_.max_detections},
                         {"prediction_max_detections", results_.max_detections},
                         {"map", nullptr},
                         {"ap50", nullptr}};
