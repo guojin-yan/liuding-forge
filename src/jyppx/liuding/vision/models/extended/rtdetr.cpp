@@ -78,7 +78,7 @@ struct VdBlock : torch::nn::Module {
     b = register_module(
         "branch2b",
         std::make_shared<Conv>(width, width, 3, bottleneck ? stride : 1,
-                               bottleneck ? 1 : 0, freeze));
+                               1, freeze));
     if (bottleneck)
       c = register_module("branch2c",
                           std::make_shared<Conv>(width, out, 1, 1, 0, freeze));
